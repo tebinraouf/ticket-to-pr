@@ -1,0 +1,7 @@
+node_modules/
+dist/
+.t2pr/
+evals/reports/
+*.log
+.env
+.env.*

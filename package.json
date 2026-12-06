@@ -1,0 +1,29 @@
+{
+  "name": "ticket-to-pr",
+  "version": "0.1.0",
+  "private": true,
+  "description": "A coding agent that turns a ticket into a reviewed, tested draft pull request, with guardrails, checkpoints, traces and evals.",
+  "type": "module",
+  "bin": {
+    "t2pr": "dist/cli.js"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "t2pr": "tsx src/cli.ts",
+    "eval": "tsx evals/run.ts"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.17.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "tsx": "^4.19.0",
+    "typescript": "^5.7.0",
+    "vitest": "^3.0.0"
+  }
+}

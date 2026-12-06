@@ -1,0 +1,10 @@
+{
+  "id": "LEDGER-3",
+  "title": "formatCents should use thousands separators and reject bad input",
+  "body": "Large amounts are hard to read: formatCents(123456789) prints $1234567.89. Add thousands separators. formatCents also silently accepts floats and strings today.",
+  "acceptanceCriteria": [
+    "formatCents(123456789) returns $1,234,567.89 and formatCents(-100000) returns -$1,000.00",
+    "Existing outputs for small amounts do not change",
+    "A non-integer or non-number argument throws a TypeError"
+  ]
+}

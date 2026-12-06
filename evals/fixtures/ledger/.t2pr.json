@@ -1,0 +1,6 @@
+{
+  "commands": { "test": ["node", "--test"] },
+  "requiredChecks": ["test"],
+  "maxDiffLines": 200,
+  "maxSteps": 25
+}

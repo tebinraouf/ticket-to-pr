@@ -1,1 +1,123 @@
 # ticket-to-pr
+
+A coding agent that takes a ticket and opens a draft pull request. The model writes the code. The harness around it decides whether that code is allowed to leave the machine.
+
+Most of the code here handles what happens after the model says it is done: re-running the tests yourself, reviewing the diff with a second model that never saw the first one's reasoning, refusing writes to files the agent should never touch, and keeping enough state that a crash halfway through costs nothing.
+
+```
+ticket ──▶ agent loop ──▶ gates ──▶ independent review ──▶ commit ──▶ draft PR
+              ▲             │               │
+              └─────────────┴── fix attempt ┘
+```
+
+## What it does
+
+1. Creates a git worktree on a new branch, so your checkout is never touched.
+2. Loads the repo's own standards (`AGENTS.md`, `CONTRIBUTING.md`) into the prompt.
+3. Runs a tool-calling loop. The model can list, read, search and edit files, and run commands from an allow list.
+4. When the model calls `finish`, the harness runs its own gates: there must be changes, no protected file may change, the diff must stay under a size limit, and the required checks must pass.
+5. If the gates pass, a separate review pass reads only the ticket and the diff and returns approve or request changes.
+6. Any failure goes back to the agent as feedback, up to a configured number of attempts.
+7. On success it commits and opens a draft PR. A person still approves the merge.
+
+## Guardrails
+
+| Risk | What the harness does |
+| --- | --- |
+| Model runs a dangerous command | It can only pick a command by name from `.t2pr.json`. Raw shell text is rejected, and commands run without a shell. |
+| Model edits CI, secrets or lockfiles | Writes matching the denylist are refused, and the gate checks the final diff again. |
+| Model writes outside the repo | Every path is resolved inside the worktree, including through symlinks. `.git` is off limits. |
+| Repo commands read your keys | Child processes get a minimal environment. API keys and GitHub tokens are never passed to repo commands. |
+| Model says the tests pass when they don't | The harness re-runs the checks itself. The model's word doesn't count. |
+| Reviewer returns something unreadable | Treated as "request changes". The review fails closed. |
+| Runaway loop or cost | Hard limits on model turns and total tokens for the whole run. |
+| Prompt injection in repo files | The prompt marks file contents as data, and none of the above depends on the model obeying. |
+
+## Crash recovery and idempotency
+
+State is saved after every model turn, before any tool runs. If the process dies, running the same ticket again picks up from the last checkpoint and the model is not asked to repeat decisions it already made. Tool calls are safe to run twice: `write_file` sets content, `edit_file` notices when its edit is already there, the commit is skipped if it exists, and the PR step reuses an open PR for the branch instead of creating a second one. A finished ticket is returned as-is unless you pass `--fresh`.
+
+## Traces
+
+Each run writes `trace.jsonl` with every model call (tokens, latency, stop reason), tool call, guardrail hit, gate result, review verdict and fix attempt. `t2pr trace <run-id>` prints it.
+
+## Evals
+
+`evals/` holds a small fixture repository and tickets with hidden tests. The agent never sees those tests. After a run they are copied into the worktree and executed, and a ticket only counts as solved if they pass. The runner reports solve rate, turns, tokens and time per ticket, and can repeat each ticket several times to measure consistency.
+
+```bash
+ANTHROPIC_API_KEY=... T2PR_MODEL=<model-id> npm run eval -- --trials 3
+```
+
+## Usage
+
+```bash
+npm install
+export ANTHROPIC_API_KEY=...
+export T2PR_MODEL=<model-id>
+
+# Commit on a local branch only
+npx tsx src/cli.ts run --repo ../my-service --ticket tickets/PAY-42.md --dry-run
+
+# Push and open a draft PR (needs the GitHub CLI signed in)
+npx tsx src/cli.ts run --repo ../my-service --ticket tickets/PAY-42.md
+
+npx tsx src/cli.ts status <run-id>
+npx tsx src/cli.ts trace <run-id>
+```
+
+A ticket can be Markdown:
+
+```markdown
+id: PAY-42
+# Refunds lose a cent on odd amounts
+
+Refunding $10.01 in two parts returns $10.00.
+
+- [ ] Parts always add up to the refund total
+- [ ] Add a test for odd amounts
+```
+
+or JSON with `id`, `title`, `body` and optional `acceptanceCriteria`.
+
+## Per-repo configuration
+
+Put `.t2pr.json` in the target repo:
+
+```json
+{
+  "model": "<model-id>",
+  "commands": { "test": ["npm", "test"], "lint": ["npm", "run", "lint"] },
+  "requiredChecks": ["test", "lint"],
+  "maxDiffLines": 400,
+  "maxSteps": 40,
+  "maxFixAttempts": 2
+}
+```
+
+See `src/config.ts` for every option and its default.
+
+## Tests
+
+```bash
+npm test
+```
+
+The unit tests use a scripted model, so they run offline and cover the loop end to end: the happy path, refused writes, failing checks sent back for a fix, reviewer feedback, a review that can't be parsed, budget limits, resuming after a crash, replaying tools that were saved but never ran, and idempotent re-runs.
+
+## Layout
+
+```
+src/
+  agent.ts       the run: loop, gates, review, fix attempts, commit, PR
+  tools/         tools the model can call
+  guardrails.ts  budgets, path denylist, command allow list
+  workspace.ts   git worktree and path containment
+  review.ts      harness gates and the independent review
+  state.ts       checkpoints
+  trace.ts       JSONL traces
+  github.ts      draft PR, reused if one exists
+  llm/           provider interface, API provider, scripted provider
+evals/           fixture repo, tickets, hidden tests, runner
+docs/            architecture and design decisions
+```

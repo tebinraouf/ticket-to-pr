@@ -1,0 +1,10 @@
+{
+  "id": "LEDGER-1",
+  "title": "splitEvenly loses cents when the total does not divide evenly",
+  "body": "Customers splitting a $10.00 bill three ways get [333, 333, 333], which adds up to $9.99. The shares must always add up to the original total.",
+  "acceptanceCriteria": [
+    "The shares always sum to the total",
+    "Leftover cents go one each to the first shares, so splitEvenly(1000, 3) is [334, 333, 333]",
+    "parts below 1 or not an integer throws a RangeError"
+  ]
+}

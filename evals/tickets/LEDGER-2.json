@@ -1,0 +1,10 @@
+{
+  "id": "LEDGER-2",
+  "title": "Add applyFee to calculate a percentage fee",
+  "body": "Finance needs a helper that calculates a processing fee for an amount, given a rate in basis points (1 basis point = 0.01%). Add `applyFee(cents, basisPoints)` to src/money.js returning the fee in cents.",
+  "acceptanceCriteria": [
+    "applyFee(10000, 250) returns 250 (2.5% of $100.00)",
+    "Fractions of a cent round half up: applyFee(101, 50) returns 1 and applyFee(99, 50) returns 0",
+    "Negative amounts or rates throw a RangeError"
+  ]
+}
