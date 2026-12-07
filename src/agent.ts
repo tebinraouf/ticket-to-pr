@@ -1,33 +1,40 @@
 import { existsSync, realpathSync } from "node:fs";
 import { rm } from "node:fs/promises";
-import { basename } from "node:path";
+import { basename, join } from "node:path";
 import { loadConfig, type AgentConfig } from "./config.js";
-import { buildSystemPrompt, ticketMessage } from "./context.js";
+import { ToolLoopEngine } from "./engines/tool-loop.js";
+import type { Engine, EngineContext } from "./engines/types.js";
 import { git } from "./exec.js";
-import { openDraftPr, prBody } from "./github.js";
+import { openDraftPr, prBody, prTitle, updatePrBody } from "./github.js";
 import { Budget, BudgetExceededError } from "./guardrails.js";
-import { reviewDiff, runGates } from "./review.js";
-import {
-  loadState,
-  runDir,
-  runIdFor,
-  saveState,
-  worktreeDirFor,
-  type RunState,
-} from "./state.js";
-import { executeTool, TOOL_SPECS } from "./tools/index.js";
+import { combinedDiff, reviewDiff, runGates } from "./review.js";
+import { loadState, runDir, runIdFor, runWorkRoot, saveState, type RepoState, type RunState } from "./state.js";
+import type { RepoHandle } from "./tools/index.js";
 import { Tracer } from "./trace.js";
-import type { Block, ModelProvider, Ticket } from "./types.js";
+import type { ModelProvider, Ticket } from "./types.js";
 import { Workspace } from "./workspace.js";
 
+export interface RepoInput {
+  /** Path to the git repository. */
+  path: string;
+  /** Short name the agent uses for it. Defaults to the folder name. */
+  name?: string;
+}
+
 export interface RunOptions {
-  repoRoot: string;
   ticket: Ticket;
-  provider: ModelProvider;
-  /** Independent reviewer. Defaults to the main provider. */
+  /** Repositories the ticket touches. */
+  repos?: RepoInput[];
+  /** Shorthand for a single repository. */
+  repoRoot?: string;
+  /** What writes the code. Defaults to the tool loop on `provider`. */
+  engine?: Engine;
+  /** Model for the tool-loop engine, and the reviewer if none is given. */
+  provider?: ModelProvider;
+  /** Independent reviewer. */
   reviewer?: ModelProvider;
   config?: Partial<AgentConfig>;
-  /** Commit locally but do not push or open a PR. */
+  /** Commit locally but do not push or open PRs. */
   dryRun?: boolean;
   /** Discard any previous run for this ticket and start over. */
   fresh?: boolean;
@@ -42,24 +49,29 @@ export interface RunResult {
   alreadyDone: boolean;
 }
 
-const MAX_NUDGES = 2;
-
 /**
- * Runs one ticket end to end:
- *   model loop (plan → tool calls) → harness gates → independent review
- *   → fix attempts if needed → commit → draft PR.
+ * Runs one ticket end to end, across one or more repositories:
+ *   engine writes code → harness gates → independent review
+ *   → fix attempts if needed → one commit per repo → linked draft PRs.
  *
  * Safe to call again after a crash: it resumes from the last checkpoint,
  * and finished runs are returned as-is rather than repeated.
  */
 export async function runTicket(opts: RunOptions): Promise<RunResult> {
-  const repoRoot = realpathSync(opts.repoRoot);
-  const config = loadConfig(repoRoot, opts.config);
-  const runId = runIdFor(opts.ticket.id, basename(repoRoot));
-  const tracer = new Tracer(runId, opts.verbose);
+  const inputs = normaliseRepos(opts);
+  const engine = opts.engine ?? (opts.provider ? new ToolLoopEngine(opts.provider) : undefined);
   const reviewer = opts.reviewer ?? opts.provider;
+  if (!engine) throw new Error("runTicket needs an engine or a provider");
+  if (!reviewer) throw new Error("runTicket needs a reviewer when the engine is not a model provider");
 
-  if (opts.fresh) await discardRun(repoRoot, runId, Workspace.branchFor(opts.ticket.id));
+  const runId = runIdFor(opts.ticket.id, inputs.map((r) => r.name));
+  const workRoot = runWorkRoot(runId);
+  const tracer = new Tracer(runId, opts.verbose);
+  const branch = Workspace.branchFor(opts.ticket.id);
+  const configs = new Map(inputs.map((r) => [r.name, loadConfig(r.path, opts.config)]));
+  const runConfig = configs.get(inputs[0]!.name)!;
+
+  if (opts.fresh) await discardRun(runId, inputs, branch);
 
   const existing = await loadState(runId);
   if (existing && ["ready", "pr_opened", "gates_failed"].includes(existing.status)) {
@@ -67,15 +79,19 @@ export async function runTicket(opts: RunOptions): Promise<RunResult> {
   }
 
   const state: RunState = existing ?? {
-    version: 1,
+    version: 2,
     runId,
     ticket: opts.ticket,
-    repoRoot,
-    worktreeDir: worktreeDirFor(runId),
-    branch: Workspace.branchFor(opts.ticket.id),
-    baseBranch: config.baseBranch,
+    engine: engine.name,
+    repos: inputs.map<RepoState>((r) => ({
+      name: r.name,
+      repoRoot: r.path,
+      worktreeDir: join(workRoot, r.name),
+      branch,
+      baseBranch: configs.get(r.name)!.baseBranch,
+    })),
     status: "running",
-    messages: [{ role: "user", content: [{ type: "text", text: ticketMessage(opts.ticket) }] }],
+    messages: [],
     steps: 0,
     usage: { inputTokens: 0, outputTokens: 0 },
     fixAttempts: 0,
@@ -84,141 +100,87 @@ export async function runTicket(opts: RunOptions): Promise<RunResult> {
     updatedAt: new Date().toISOString(),
   };
   state.status = "running";
+  state.engine = engine.name;
   delete state.error;
-  await saveState(state);
-  await tracer.emit({ type: "run_started", ticketId: opts.ticket.id, resumed: Boolean(existing) });
 
-  const ws = await Workspace.open({
-    repoRoot,
-    worktreeDir: state.worktreeDir,
-    branch: state.branch,
-    baseBranch: state.baseBranch,
-  });
-  const system = await buildSystemPrompt(ws, config);
-  const budget = new Budget(config.maxSteps, config.maxTotalTokens, state.steps, state.usage);
+  const budget = new Budget(runConfig.maxSteps, runConfig.maxTotalTokens, state.steps, state.usage);
+  const save = () => saveState(state);
 
   try {
-    let nudges = 0;
+    const repos: RepoHandle[] = [];
+    for (const r of state.repos) {
+      const ws = await Workspace.open(r);
+      r.baseSha ??= ws.baseSha; // pinned on first open so a resumed run diffs against the same commit
+      repos.push({ ws, config: configs.get(r.name) ?? loadConfig(r.repoRoot, opts.config) });
+    }
+    await save();
+    await tracer.emit({
+      type: "run_started",
+      ticketId: opts.ticket.id,
+      resumed: Boolean(existing),
+      engine: engine.name,
+      repos: state.repos.map((r) => r.name),
+    });
+
+    const ctx: EngineContext = { state, repos, workRoot, config: runConfig, budget, tracer, save };
+
     for (;;) {
-      // A checkpoint can end on an assistant turn whose tools never ran
-      // (crash between saving and acting). Resume by running those tools;
-      // they are idempotent, so running them twice is safe.
-      if (state.messages.at(-1)?.role !== "assistant") {
-        budget.beginStep();
-        state.steps = budget.steps;
-        const started = Date.now();
-        const res = await opts.provider.complete({
-          system,
-          messages: state.messages,
-          tools: TOOL_SPECS,
-          maxTokens: config.maxTokensPerTurn,
-        });
-        budget.record(res.usage);
-        state.usage = budget.usage;
-        await tracer.emit({
-          type: "model_call",
-          step: state.steps,
-          inputTokens: res.usage.inputTokens,
-          outputTokens: res.usage.outputTokens,
-          ms: Date.now() - started,
-          stopReason: res.stopReason,
-        });
-        state.messages.push({
-          role: "assistant",
-          content: res.content.length ? res.content : [{ type: "text", text: "(no output)" }],
-        });
-        // Record the decision before acting on it.
-        await saveState(state);
+      if (!state.awaitingEvaluation) {
+        const { summary } = await engine.implement(ctx, state.pendingFeedback);
+        state.summary = summary;
+        state.awaitingEvaluation = true;
+        delete state.pendingFeedback;
+        await save();
       }
 
-      const assistant = state.messages.at(-1)!;
-      const uses = assistant.content.filter(
-        (b): b is Extract<Block, { type: "tool_use" }> => b.type === "tool_use",
-      );
+      const problems = await evaluate(state, repos, runConfig, reviewer, budget, tracer);
+      state.awaitingEvaluation = false;
+      if (problems.length === 0) break;
 
-      if (uses.length === 0) {
-        if (++nudges > MAX_NUDGES) throw new Error("model stopped without calling finish");
-        state.messages.push({
-          role: "user",
-          content: [{ type: "text", text: "Continue using the tools. Call finish when the ticket is complete." }],
-        });
-        await saveState(state);
-        continue;
-      }
-      nudges = 0;
-
-      const results: Block[] = [];
-      let finishSummary: string | undefined;
-      for (const use of uses) {
-        const started = Date.now();
-        const outcome = await executeTool(use.name, use.input, { ws, config });
-        await tracer.emit({
-          type: "tool_call",
-          step: state.steps,
-          tool: use.name,
-          input: redactInput(use.input),
-          ok: !outcome.isError,
-          ms: Date.now() - started,
-          output: outcome.output.slice(0, 500),
-        });
-        if (outcome.guardrail) {
-          await tracer.emit({ type: "guardrail", step: state.steps, rule: outcome.guardrail, detail: outcome.output });
-        }
-        if (outcome.finished) finishSummary = outcome.finished.summary;
-        results.push({ type: "tool_result", toolUseId: use.id, content: outcome.output, isError: outcome.isError });
-      }
-
-      if (finishSummary === undefined) {
-        state.messages.push({ role: "user", content: results });
-        await saveState(state);
-        continue;
-      }
-
-      state.summary = finishSummary;
-      const problems = await evaluate(state, ws, config, reviewer, budget, tracer);
-      if (problems.length === 0) {
-        state.messages.push({ role: "user", content: results });
-        break;
-      }
-      if (state.fixAttempts >= config.maxFixAttempts) {
-        state.messages.push({ role: "user", content: results });
+      if (state.fixAttempts >= runConfig.maxFixAttempts) {
         state.status = "gates_failed";
         state.error = `not ready after ${state.fixAttempts} fix attempts: ${problems.join("; ")}`;
-        await saveState(state);
+        await save();
         await finishTrace(tracer, state, budget);
         return { state, tracePath: tracer.path, alreadyDone: false };
       }
       state.fixAttempts += 1;
+      state.pendingFeedback = problems;
       await tracer.emit({ type: "fix_attempt", attempt: state.fixAttempts, reasons: problems });
-      results.push({
-        type: "text",
-        text: `The change is not ready yet. Fix these problems, re-run the checks, then call finish again:\n${problems.map((p) => `- ${p}`).join("\n")}`,
-      });
-      state.messages.push({ role: "user", content: results });
-      await saveState(state);
+      await save();
     }
 
-    // Commit once. On resume, an existing commit is reused.
-    if (!state.commitSha) {
+    // One commit per changed repo. On resume, existing commits are reused.
+    for (const [i, r] of state.repos.entries()) {
+      if (r.commitSha) continue;
+      const ws = repos[i]!.ws;
       const files = await ws.changedFiles();
-      state.commitSha = await ws.commit(
+      if (files.length === 0) continue;
+      r.commitSha = await ws.commit(
         `${state.ticket.id}: ${state.ticket.title}\n\n${state.summary ?? ""}\n\nRun: ${state.runId}`,
       );
-      await tracer.emit({ type: "commit", sha: state.commitSha, files });
-      await saveState(state);
+      if (r.commitSha) await tracer.emit({ type: "commit", repo: r.name, sha: r.commitSha, files });
+      await save();
     }
 
     if (opts.dryRun) {
       state.status = "ready";
-    } else if (!state.prUrl) {
-      const pr = await openDraftPr(state, prBody(state));
-      state.prUrl = pr.url;
-      state.status = "pr_opened";
-      await tracer.emit({ type: "pr", url: pr.url, reused: pr.reused });
     } else {
+      const changed = state.repos.filter((r) => r.commitSha);
+      for (const r of changed) {
+        if (r.prUrl) continue;
+        const pr = await openDraftPr(r, prTitle(state), prBody(state, r));
+        r.prUrl = pr.url;
+        await tracer.emit({ type: "pr", repo: r.name, url: pr.url, reused: pr.reused });
+        await save();
+      }
+      // Each PR was opened before its siblings had URLs; now link them all.
+      if (changed.length > 1) {
+        for (const r of changed) await updatePrBody(r, prBody(state, r));
+      }
       state.status = "pr_opened";
     }
-    await saveState(state);
+    await save();
     await finishTrace(tracer, state, budget);
     return { state, tracePath: tracer.path, alreadyDone: false };
   } catch (err) {
@@ -226,7 +188,7 @@ export async function runTicket(opts: RunOptions): Promise<RunResult> {
     state.error = err instanceof BudgetExceededError ? `budget: ${err.message}` : errorMessage(err);
     state.steps = budget.steps;
     state.usage = budget.usage;
-    await saveState(state);
+    await save();
     await finishTrace(tracer, state, budget);
     return { state, tracePath: tracer.path, alreadyDone: false };
   }
@@ -235,25 +197,42 @@ export async function runTicket(opts: RunOptions): Promise<RunResult> {
 /** Runs harness gates, then the independent review if the gates pass. */
 async function evaluate(
   state: RunState,
-  ws: Workspace,
+  repos: RepoHandle[],
   config: AgentConfig,
   reviewer: ModelProvider,
   budget: Budget,
   tracer: Tracer,
 ): Promise<string[]> {
-  state.gates = await runGates(ws, config);
+  state.gates = await runGates(repos);
   for (const g of state.gates) await tracer.emit({ type: "gate", ...g });
   const failed = state.gates.filter((g) => !g.passed);
   if (failed.length > 0) {
     delete state.review;
     return failed.map((g) => `${g.name}: ${g.detail}`);
   }
-  const { verdict, usage } = await reviewDiff(reviewer, state.ticket, await ws.diff(), config.maxTokensPerTurn);
+  const { verdict, usage } = await reviewDiff(reviewer, state.ticket, await combinedDiff(repos), config.maxTokensPerTurn);
   budget.record(usage);
   state.usage = budget.usage;
   state.review = verdict;
   await tracer.emit({ type: "review", verdict: verdict.verdict, issues: verdict.issues });
   return verdict.verdict === "approve" ? [] : verdict.issues.map((i) => `reviewer: ${i}`);
+}
+
+function normaliseRepos(opts: RunOptions): Required<RepoInput>[] {
+  const raw = opts.repos?.length ? opts.repos : opts.repoRoot ? [{ path: opts.repoRoot }] : [];
+  if (raw.length === 0) throw new Error("no repository given");
+  const out = raw.map((r) => {
+    const path = realpathSync(r.path);
+    const name = r.name ?? basename(path);
+    if (!/^[A-Za-z0-9._-]+$/.test(name) || name === "." || name === "..") {
+      throw new Error(`invalid repo name "${name}": use letters, digits, dot, dash or underscore`);
+    }
+    return { path, name };
+  });
+  const names = out.map((r) => r.name);
+  const dupe = names.find((n, i) => names.indexOf(n) !== i);
+  if (dupe) throw new Error(`two repositories are named "${dupe}"; give them distinct names with name=path`);
+  return out;
 }
 
 async function finishTrace(tracer: Tracer, state: RunState, budget: Budget): Promise<void> {
@@ -266,23 +245,18 @@ async function finishTrace(tracer: Tracer, state: RunState, budget: Budget): Pro
   });
 }
 
-/** Removes a previous run's worktree, branch and records. */
-async function discardRun(repoRoot: string, runId: string, branch: string): Promise<void> {
-  const dir = worktreeDirFor(runId);
-  if (existsSync(dir)) await Workspace.remove(repoRoot, dir);
-  await git(["worktree", "prune"], repoRoot);
-  const branches = await git(["branch", "--list", branch], repoRoot);
-  if (branches.trim()) await git(["branch", "-D", branch], repoRoot);
-  await rm(runDir(runId), { recursive: true, force: true });
-}
-
-/** Keeps traces small: file contents are summarised, not copied. */
-function redactInput(input: Record<string, unknown>): Record<string, unknown> {
-  const out: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(input ?? {})) {
-    out[k] = typeof v === "string" && v.length > 200 ? `[${v.length} chars]` : v;
+/** Removes a previous run's worktrees, branches and records. */
+async function discardRun(runId: string, repos: Required<RepoInput>[], branch: string): Promise<void> {
+  const workRoot = runWorkRoot(runId);
+  for (const r of repos) {
+    const dir = join(workRoot, r.name);
+    if (existsSync(dir)) await Workspace.remove(r.path, dir);
+    await git(["worktree", "prune"], r.path);
+    const branches = await git(["branch", "--list", branch], r.path);
+    if (branches.trim()) await git(["branch", "-D", branch], r.path);
   }
-  return out;
+  await rm(workRoot, { recursive: true, force: true });
+  await rm(runDir(runId), { recursive: true, force: true });
 }
 
 function errorMessage(err: unknown): string {

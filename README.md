@@ -5,10 +5,12 @@ A coding agent that takes a ticket and opens a draft pull request. The model wri
 Most of the code here handles what happens after the model says it is done: re-running the tests yourself, reviewing the diff with a second model that never saw the first one's reasoning, refusing writes to files the agent should never touch, and keeping enough state that a crash halfway through costs nothing.
 
 ```
-ticket ──▶ agent loop ──▶ gates ──▶ independent review ──▶ commit ──▶ draft PR
-              ▲             │               │
-              └─────────────┴── fix attempt ┘
+ticket ──▶ engine ──▶ gates ──▶ independent review ──▶ commit per repo ──▶ linked draft PRs
+             ▲          │               │
+             └──────────┴── fix attempt ┘
 ```
+
+The engine is the part that writes code. It can be the built-in tool loop on a model API, or a coding agent CLI you already use. Either way the harness, gates and review are the same. A ticket can span several repositories.
 
 ## What it does
 
@@ -33,6 +35,46 @@ ticket ──▶ agent loop ──▶ gates ──▶ independent review ──�
 | Runaway loop or cost | Hard limits on model turns and total tokens for the whole run. |
 | Prompt injection in repo files | The prompt marks file contents as data, and none of the above depends on the model obeying. |
 
+## Tickets that span several repositories
+
+Pass `--repo` once per repository, each with a short name:
+
+```bash
+npx tsx src/cli.ts run --ticket tickets/PAY-42.md \
+  --repo api=../payments-api --repo web=../checkout-web --dry-run
+```
+
+Each repo gets its own worktree, side by side under one run folder, on the same branch name. The file and command tools take a `repo` argument, and when there is more than one repo a call without it is refused rather than guessed. Each repo keeps its own `.t2pr.json`, so its commands, checks, denylist and diff limit apply to its own files. Run-wide settings (budgets, fix attempts) come from the first repo.
+
+Gates run per changed repo and are named `api/check:test`, `web/diff_size` and so on. A repo the ticket did not touch is skipped and gets no commit. The reviewer sees every diff in one request, because most cross-repo bugs live in the contract between the two sides. Each changed repo gets one commit and one draft PR, and once all the PRs exist their descriptions are updated to link to each other.
+
+## Running without an API key
+
+The `external` engine drives a coding agent CLI that is already installed and signed in on your machine, so ticket-to-pr itself needs no API key. Point it at the CLI in `$T2PR_HOME/config.json` (default `~/.t2pr/config.json`). This file is per developer and never lives in a repo.
+
+```json
+{
+  "engine": "external",
+  "externalAgent": {
+    "command": ["your-agent", "--print", "{prompt}"],
+    "promptVia": "arg",
+    "timeoutSec": 1800
+  },
+  "externalReviewer": {
+    "command": ["your-agent", "--print"],
+    "promptVia": "stdin"
+  }
+}
+```
+
+- `command` is an argv list and runs without a shell. With `promptVia: "arg"`, `{prompt}` is replaced by the prompt. The default is `stdin`.
+- `env` lists any variable names the CLI needs passed through. Nothing else from your environment is.
+- `externalReviewer` defaults to `externalAgent`. It runs in an empty temporary folder with the review prompt and must print the JSON verdict.
+
+The agent runs in the run folder, which holds one subfolder per repository. It gets the ticket, the rules, each repo's required checks, and on later attempts the feedback from the gates and reviewer. It should print a final `SUMMARY:` line for the PR description.
+
+An outside agent uses its own tools, so the per-call guardrails above do not apply while it works. The harness makes up for that after the fact: the gates still check protected paths, diff size and tests on the result, the branch must not have moved, commits the agent made on its own are squashed into one, and the reviewer still has to approve. Each invocation counts as one step. Choose the engine with `--engine api|external`. Without the flag, `config.json` decides, then an API key in the environment.
+
 ## Crash recovery and idempotency
 
 State is saved after every model turn, before any tool runs. If the process dies, running the same ticket again picks up from the last checkpoint and the model is not asked to repeat decisions it already made. Tool calls are safe to run twice: `write_file` sets content, `edit_file` notices when its edit is already there, the commit is skipped if it exists, and the PR step reuses an open PR for the branch instead of creating a second one. A finished ticket is returned as-is unless you pass `--fresh`.
@@ -47,6 +89,7 @@ Each run writes `trace.jsonl` with every model call (tokens, latency, stop reaso
 
 ```bash
 ANTHROPIC_API_KEY=... T2PR_MODEL=<model-id> npm run eval -- --trials 3
+npm run eval -- --engine external --trials 3
 ```
 
 ## Usage
@@ -103,21 +146,22 @@ See `src/config.ts` for every option and its default.
 npm test
 ```
 
-The unit tests use a scripted model, so they run offline and cover the loop end to end: the happy path, refused writes, failing checks sent back for a fix, reviewer feedback, a review that can't be parsed, budget limits, resuming after a crash, replaying tools that were saved but never ran, and idempotent re-runs.
+The unit tests use a scripted model and a fake agent CLI, so they run offline and cover both engines end to end: the happy path, refused writes, failing checks sent back for a fix, reviewer feedback, a review that can't be parsed, budget limits, resuming after a crash, replaying tools that were saved but never ran, idempotent re-runs, tickets across two repos, an outside agent that commits on its own, edits CI config, switches branch or crashes, and secrets not reaching the outside agent.
 
 ## Layout
 
 ```
 src/
-  agent.ts       the run: loop, gates, review, fix attempts, commit, PR
+  agent.ts       the run: repos, engine, gates, review, fix attempts, commits, PRs
+  engines/       tool loop on a model API, or an outside agent CLI
   tools/         tools the model can call
   guardrails.ts  budgets, path denylist, command allow list
   workspace.ts   git worktree and path containment
   review.ts      harness gates and the independent review
   state.ts       checkpoints
   trace.ts       JSONL traces
-  github.ts      draft PR, reused if one exists
-  llm/           provider interface, API provider, scripted provider
+  github.ts      draft PRs, reused if open, linked across repos
+  llm/           provider interface: API, CLI-backed reviewer, scripted
 evals/           fixture repo, tickets, hidden tests, runner
 docs/            architecture and design decisions
 ```

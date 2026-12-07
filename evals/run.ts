@@ -5,15 +5,23 @@
  *
  *   ANTHROPIC_API_KEY=... T2PR_MODEL=<model-id> npm run eval
  *   npm run eval -- --only LEDGER-1 --model <model-id> --trials 3
+ *   npm run eval -- --engine external      # uses the agent CLI in $T2PR_HOME/config.json
+ *
+ * The external engine reads config.json from your real T2PR_HOME, which is
+ * captured before each eval points T2PR_HOME at a throwaway folder.
  */
 import { copyFile, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { runTicket } from "../src/agent.js";
-import { DEFAULT_CONFIG } from "../src/config.js";
+import { DEFAULT_CONFIG, loadLocalSettings } from "../src/config.js";
+import { ExternalAgentEngine } from "../src/engines/external.js";
+import { ToolLoopEngine } from "../src/engines/tool-loop.js";
+import type { Engine } from "../src/engines/types.js";
 import { run } from "../src/exec.js";
 import { AnthropicProvider } from "../src/llm/anthropic.js";
-import type { Ticket } from "../src/types.js";
+import { ExternalCliProvider } from "../src/llm/external.js";
+import type { ModelProvider, Ticket } from "../src/types.js";
 import { EVALS_DIR, makeFixtureRepo } from "./harness.js";
 
 interface EvalRow {
@@ -36,10 +44,25 @@ async function main(): Promise<void> {
       only: { type: "string" },
       model: { type: "string", default: DEFAULT_CONFIG.model },
       trials: { type: "string", default: "1" },
+      engine: { type: "string", default: "api" },
     },
   });
   const trials = Math.max(1, Number(values.trials));
-  const provider = new AnthropicProvider(values.model!);
+  let engine: Engine;
+  let reviewer: ModelProvider;
+  let label: string;
+  if (values.engine === "external") {
+    const local = loadLocalSettings();
+    if (!local.externalAgent) throw new Error("set externalAgent in $T2PR_HOME/config.json to use --engine external");
+    engine = new ExternalAgentEngine(local.externalAgent);
+    reviewer = new ExternalCliProvider(local.externalReviewer ?? local.externalAgent);
+    label = engine.name;
+  } else {
+    const provider = new AnthropicProvider(values.model!);
+    engine = new ToolLoopEngine(provider);
+    reviewer = provider;
+    label = values.model!;
+  }
 
   const files = (await readdir(join(EVALS_DIR, "tickets"))).filter((f) => f.endsWith(".json")).sort();
   const tickets: Ticket[] = [];
@@ -54,15 +77,15 @@ async function main(): Promise<void> {
       const { repo } = await makeFixtureRepo();
       const started = Date.now();
       process.stderr.write(`▶ ${ticket.id} trial ${trial} … `);
-      const { state } = await runTicket({ repoRoot: repo, ticket, provider, dryRun: true });
+      const { state } = await runTicket({ repoRoot: repo, ticket, engine, reviewer, dryRun: true });
 
       let hidden = "not run";
       let solved = false;
       if (state.status === "ready") {
-        const dest = join(state.worktreeDir, "test", "__hidden__.test.js");
-        await mkdir(join(state.worktreeDir, "test"), { recursive: true });
-        await copyFile(join(EVALS_DIR, "hidden", `${ticket.id}.test.js`), dest);
-        const res = await run(["node", "--test"], { cwd: state.worktreeDir, timeoutSec: 120 });
+        const dir = state.repos[0]!.worktreeDir;
+        await mkdir(join(dir, "test"), { recursive: true });
+        await copyFile(join(EVALS_DIR, "hidden", `${ticket.id}.test.js`), join(dir, "test", "__hidden__.test.js"));
+        const res = await run(["node", "--test"], { cwd: dir, timeoutSec: 120 });
         solved = res.code === 0;
         const pass = res.stdout.match(/# pass (\d+)/)?.[1] ?? "?";
         const total = res.stdout.match(/# tests (\d+)/)?.[1] ?? "?";
@@ -91,7 +114,7 @@ async function main(): Promise<void> {
   const avg = (k: "turns" | "tokens" | "seconds") =>
     Math.round(rows.reduce((s, r) => s + r[k], 0) / Math.max(rows.length, 1));
   const summary = {
-    model: values.model,
+    engine: label,
     runs: rows.length,
     solved,
     solveRate: rows.length ? solved / rows.length : 0,

@@ -71,7 +71,38 @@ export function loadConfig(repoRoot: string, overrides: Partial<AgentConfig> = {
   return { ...DEFAULT_CONFIG, ...fromRepo, ...overrides };
 }
 
-/** Where runs, traces and worktrees are kept. Override with T2PR_HOME. */
+/** Where runs, traces, worktrees and local settings live. Override with T2PR_HOME. */
 export function t2prHome(): string {
   return process.env.T2PR_HOME ?? join(homedir(), ".t2pr");
+}
+
+/**
+ * How to call an external coding agent CLI. Kept in local settings, never
+ * in a repo, so each developer points it at whatever tool they use.
+ */
+export interface ExternalCommand {
+  /** argv. `{prompt}` in any element is replaced with the prompt when promptVia is "arg". */
+  command: string[];
+  /** Send the prompt as an argument or on stdin. Default "stdin". */
+  promptVia?: "arg" | "stdin";
+  /** Extra environment variable names passed through to the command. */
+  env?: string[];
+  /** Seconds before the command is stopped. Default 1800. */
+  timeoutSec?: number;
+}
+
+/** Per-developer settings in `$T2PR_HOME/config.json`. */
+export interface LocalSettings {
+  /** "api" calls the model API directly; "external" drives an agent CLI. */
+  engine?: "api" | "external";
+  model?: string;
+  externalAgent?: ExternalCommand;
+  /** Command used for the review pass. Defaults to externalAgent. */
+  externalReviewer?: ExternalCommand;
+}
+
+export function loadLocalSettings(): LocalSettings {
+  const file = join(t2prHome(), "config.json");
+  if (!existsSync(file)) return {};
+  return JSON.parse(readFileSync(file, "utf8")) as LocalSettings;
 }

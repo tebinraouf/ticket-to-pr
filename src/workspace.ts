@@ -5,14 +5,23 @@ import { git } from "./exec.js";
 import { GuardrailError } from "./guardrails.js";
 
 /**
- * An isolated git worktree for one run. The agent only ever touches files
- * here, never the developer's checkout, and every path it supplies is
- * checked to stay inside the worktree.
+ * An isolated git worktree for one repo in one run. The agent only ever
+ * touches files here, never the developer's checkout, and every path it
+ * supplies is checked to stay inside the worktree.
+ *
+ * Changes are always measured against `baseSha`, the commit the branch
+ * started from. That way it makes no difference whether the agent left
+ * its work uncommitted or committed it itself.
  */
 export class Workspace {
   private readonly realRoot: string;
 
-  private constructor(public readonly root: string, public readonly branch: string) {
+  private constructor(
+    public readonly name: string,
+    public readonly root: string,
+    public readonly branch: string,
+    public readonly baseSha: string,
+  ) {
     this.realRoot = realpathSync(root);
   }
 
@@ -23,23 +32,26 @@ export class Workspace {
 
   /** Creates the worktree, or reuses it when resuming a run. */
   static async open(opts: {
+    name?: string;
     repoRoot: string;
     worktreeDir: string;
     branch: string;
     baseBranch: string;
+    baseSha?: string;
   }): Promise<Workspace> {
     const { repoRoot, worktreeDir, branch, baseBranch } = opts;
-    if (existsSync(join(worktreeDir, ".git"))) {
-      return new Workspace(worktreeDir, branch);
+    const name = opts.name ?? "repo";
+    if (!existsSync(join(worktreeDir, ".git"))) {
+      await mkdir(dirname(worktreeDir), { recursive: true });
+      const branches = await git(["branch", "--list", branch], repoRoot);
+      if (branches.trim()) {
+        await git(["worktree", "add", worktreeDir, branch], repoRoot);
+      } else {
+        await git(["worktree", "add", "-b", branch, worktreeDir, baseBranch], repoRoot);
+      }
     }
-    await mkdir(dirname(worktreeDir), { recursive: true });
-    const branches = await git(["branch", "--list", branch], repoRoot);
-    if (branches.trim()) {
-      await git(["worktree", "add", worktreeDir, branch], repoRoot);
-    } else {
-      await git(["worktree", "add", "-b", branch, worktreeDir, baseBranch], repoRoot);
-    }
-    return new Workspace(worktreeDir, branch);
+    const baseSha = opts.baseSha ?? (await git(["rev-parse", baseBranch], repoRoot)).trim();
+    return new Workspace(name, worktreeDir, branch, baseSha);
   }
 
   /**
@@ -61,7 +73,6 @@ export class Workspace {
     if (rel.split(sep)[0] === ".git") {
       throw new GuardrailError("the .git directory is off limits");
     }
-    // Follow symlinks on the nearest existing ancestor.
     let probe = abs;
     while (!existsSync(probe)) probe = dirname(probe);
     const real = realpathSync(probe);
@@ -80,23 +91,30 @@ export class Workspace {
     return out.split("\n").filter(Boolean);
   }
 
-  /** Unified diff of everything changed in the worktree, new files included. */
+  /** Unified diff from the base commit to the working tree, new files included. */
   async diff(): Promise<string> {
     await git(["add", "--intent-to-add", "--all"], this.root);
-    return git(["diff", "--no-color"], this.root);
+    return git(["diff", "--no-color", this.baseSha], this.root);
   }
 
+  /** Files that differ from the base commit, committed or not. */
   async changedFiles(): Promise<string[]> {
-    const out = await git(["status", "--porcelain", "--untracked-files=all"], this.root);
-    return out
-      .split("\n")
-      .filter(Boolean)
-      .map((line) => line.slice(3).trim().replace(/^"|"$/g, ""))
-      .map((p) => (p.includes(" -> ") ? p.split(" -> ")[1]! : p));
+    await git(["add", "--intent-to-add", "--all"], this.root);
+    const out = await git(["diff", "--name-only", this.baseSha], this.root);
+    return out.split("\n").filter(Boolean);
   }
 
-  async commit(message: string): Promise<string> {
+  /**
+   * Commits all changes as one commit on top of the base. Commits the agent
+   * made on its own are folded in, so the branch always has exactly one
+   * reviewable commit. Returns undefined when there is nothing to commit.
+   */
+  async commit(message: string): Promise<string | undefined> {
+    const head = (await git(["rev-parse", "HEAD"], this.root)).trim();
+    if (head !== this.baseSha) await git(["reset", "--soft", this.baseSha], this.root);
     await git(["add", "--all"], this.root);
+    const staged = await git(["diff", "--cached", "--name-only"], this.root);
+    if (!staged.trim()) return undefined;
     await git(["commit", "--no-verify", "-m", message], this.root);
     return (await git(["rev-parse", "HEAD"], this.root)).trim();
   }

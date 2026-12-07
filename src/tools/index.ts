@@ -2,14 +2,19 @@ import { existsSync, statSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import type { AgentConfig } from "../config.js";
-import { git, run } from "../exec.js";
+import { run } from "../exec.js";
 import { assertWritable, GuardrailError, resolveCommand, truncate } from "../guardrails.js";
 import type { ToolSpec } from "../types.js";
 import type { Workspace } from "../workspace.js";
 
-export interface ToolContext {
+/** One repo the agent can work in, with that repo's own settings. */
+export interface RepoHandle {
   ws: Workspace;
   config: AgentConfig;
+}
+
+export interface ToolContext {
+  repos: RepoHandle[];
 }
 
 export interface ToolOutcome {
@@ -36,24 +41,49 @@ function str(input: Record<string, unknown>, key: string): string {
   return v;
 }
 
+/**
+ * Picks the repo a call targets. With one repo the field is optional;
+ * with several it is required, so an edit never lands in the wrong repo.
+ */
+function pick(input: Record<string, unknown>, ctx: ToolContext): RepoHandle {
+  const names = ctx.repos.map((r) => r.ws.name);
+  if (typeof input.repo === "string" && input.repo) {
+    const found = ctx.repos.find((r) => r.ws.name === input.repo);
+    if (!found) throw new GuardrailError(`unknown repo "${input.repo}"; choose one of: ${names.join(", ")}`);
+    return found;
+  }
+  if (ctx.repos.length === 1) return ctx.repos[0]!;
+  throw new GuardrailError(`"repo" is required; choose one of: ${names.join(", ")}`);
+}
+
+const REPO_PROP = {
+  repo: { type: "string", description: "Repository name. Required when the run has more than one repository." },
+};
+
 const tools: Tool[] = [
   {
     spec: {
       name: "list_files",
       description:
-        "List tracked and untracked (non-ignored) files in the repository, optionally under a directory.",
+        "List tracked and untracked (non-ignored) files, optionally in one repository and under a directory.",
       inputSchema: {
         type: "object",
-        properties: { dir: { type: "string", description: "Repo-relative directory, e.g. 'src'" } },
+        properties: { ...REPO_PROP, dir: { type: "string", description: "Repo-relative directory, e.g. 'src'" } },
       },
     },
-    handler: async (input, { ws }) => {
+    handler: async (input, ctx) => {
       const dir = typeof input.dir === "string" ? input.dir.replace(/\/+$/, "") : "";
-      const files = (await ws.listFiles()).filter((f) => !dir || f === dir || f.startsWith(dir + "/"));
-      if (files.length === 0) return "(no files)";
-      const shown = files.slice(0, 400);
-      const more = files.length - shown.length;
-      return shown.join("\n") + (more > 0 ? `\n…and ${more} more` : "");
+      const targets = typeof input.repo === "string" || ctx.repos.length === 1 ? [pick(input, ctx)] : ctx.repos;
+      const lines: string[] = [];
+      for (const { ws } of targets) {
+        const prefix = ctx.repos.length > 1 ? `${ws.name}: ` : "";
+        for (const f of await ws.listFiles()) {
+          if (!dir || f === dir || f.startsWith(dir + "/")) lines.push(prefix + f);
+        }
+      }
+      if (lines.length === 0) return "(no files)";
+      const shown = lines.slice(0, 400);
+      return shown.join("\n") + (lines.length > shown.length ? `\n…and ${lines.length - shown.length} more` : "");
     },
   },
   {
@@ -62,11 +92,12 @@ const tools: Tool[] = [
       description: "Read a UTF-8 text file. Returns the content with 1-based line numbers.",
       inputSchema: {
         type: "object",
-        properties: { path: { type: "string" } },
+        properties: { ...REPO_PROP, path: { type: "string" } },
         required: ["path"],
       },
     },
-    handler: async (input, { ws, config }) => {
+    handler: async (input, ctx) => {
+      const { ws, config } = pick(input, ctx);
       const abs = ws.resolve(str(input, "path"));
       if (!existsSync(abs)) throw new GuardrailError(`file not found: ${input.path}`);
       if (statSync(abs).size > config.maxFileBytes) {
@@ -82,27 +113,35 @@ const tools: Tool[] = [
   {
     spec: {
       name: "search",
-      description: "Search file contents with a regular expression (git grep). Returns path:line:text.",
+      description:
+        "Search file contents with a regular expression (git grep). Searches every repository unless one is named. Returns repo: path:line:text.",
       inputSchema: {
         type: "object",
         properties: {
+          ...REPO_PROP,
           pattern: { type: "string", description: "Extended regular expression" },
           path: { type: "string", description: "Optional repo-relative path to limit the search" },
         },
         required: ["pattern"],
       },
     },
-    handler: async (input, { ws }) => {
+    handler: async (input, ctx) => {
       const pattern = str(input, "pattern");
-      const args = ["grep", "-n", "-I", "-E", "--untracked", "-e", pattern];
-      if (typeof input.path === "string" && input.path) {
-        ws.resolve(input.path);
-        args.push("--", input.path);
+      const targets = typeof input.repo === "string" || ctx.repos.length === 1 ? [pick(input, ctx)] : ctx.repos;
+      const lines: string[] = [];
+      for (const { ws } of targets) {
+        const args = ["grep", "-n", "-I", "-E", "--untracked", "-e", pattern];
+        if (typeof input.path === "string" && input.path) {
+          ws.resolve(input.path);
+          args.push("--", input.path);
+        }
+        const res = await run(["git", ...args], { cwd: ws.root });
+        if (res.code === 1) continue;
+        if (res.code !== 0) throw new GuardrailError(`search failed: ${res.stderr.trim()}`);
+        const prefix = ctx.repos.length > 1 ? `${ws.name}: ` : "";
+        for (const l of res.stdout.split("\n")) if (l) lines.push(prefix + l);
       }
-      const res = await run(["git", ...args], { cwd: ws.root });
-      if (res.code === 1) return "(no matches)";
-      if (res.code !== 0) throw new GuardrailError(`search failed: ${res.stderr.trim()}`);
-      const lines = res.stdout.split("\n").filter(Boolean);
+      if (lines.length === 0) return "(no matches)";
       return lines.slice(0, 200).join("\n") + (lines.length > 200 ? `\n…${lines.length - 200} more matches` : "");
     },
   },
@@ -113,21 +152,21 @@ const tools: Tool[] = [
         "Create or fully replace a file with the given content. Writing the same content twice is safe.",
       inputSchema: {
         type: "object",
-        properties: { path: { type: "string" }, content: { type: "string" } },
+        properties: { ...REPO_PROP, path: { type: "string" }, content: { type: "string" } },
         required: ["path", "content"],
       },
     },
-    handler: async (input, { ws, config }) => {
-      const rel = str(input, "path");
+    handler: async (input, ctx) => {
+      const { ws, config } = pick(input, ctx);
       const content = str(input, "content");
-      const abs = ws.resolve(rel);
+      const abs = ws.resolve(str(input, "path"));
       assertWritable(ws.relative(abs), config.writeDenylist);
       if (Buffer.byteLength(content) > config.maxFileBytes) {
         throw new GuardrailError(`content exceeds ${config.maxFileBytes} bytes`);
       }
       await mkdir(dirname(abs), { recursive: true });
       await writeFile(abs, content);
-      return `wrote ${ws.relative(abs)} (${content.split("\n").length} lines)`;
+      return `wrote ${label(ctx, ws)}${ws.relative(abs)} (${content.split("\n").length} lines)`;
     },
   },
   {
@@ -138,6 +177,7 @@ const tools: Tool[] = [
       inputSchema: {
         type: "object",
         properties: {
+          ...REPO_PROP,
           path: { type: "string" },
           old_text: { type: "string" },
           new_text: { type: "string" },
@@ -145,7 +185,8 @@ const tools: Tool[] = [
         required: ["path", "old_text", "new_text"],
       },
     },
-    handler: async (input, { ws, config }) => {
+    handler: async (input, ctx) => {
+      const { ws, config } = pick(input, ctx);
       const abs = ws.resolve(str(input, "path"));
       assertWritable(ws.relative(abs), config.writeDenylist);
       const oldText = str(input, "old_text");
@@ -160,35 +201,44 @@ const tools: Tool[] = [
       }
       if (count > 1) throw new GuardrailError(`old_text appears ${count} times; include more context`);
       await writeFile(abs, text.replace(oldText, newText));
-      return `edited ${ws.relative(abs)}`;
+      return `edited ${label(ctx, ws)}${ws.relative(abs)}`;
     },
   },
   {
     spec: {
       name: "run_command",
       description:
-        "Run one of the repository's allow-listed commands by name (for example 'test'). Raw shell commands are not accepted.",
+        "Run one of a repository's allow-listed commands by name (for example 'test'). Raw shell commands are not accepted.",
       inputSchema: {
         type: "object",
-        properties: { name: { type: "string" } },
+        properties: { ...REPO_PROP, name: { type: "string" } },
         required: ["name"],
       },
     },
-    handler: async (input, { ws, config }) => {
+    handler: async (input, ctx) => {
+      const { ws, config } = pick(input, ctx);
       const argv = resolveCommand(str(input, "name"), config.commands);
       const res = await run(argv, { cwd: ws.root, timeoutSec: config.commandTimeoutSec });
       const status = res.timedOut ? "timed out" : `exit code ${res.code}`;
       const output = truncate(`${res.stdout}\n${res.stderr}`.trim(), MAX_OUTPUT_CHARS);
-      return { output: `$ ${argv.join(" ")}\n${status}\n${output}`, isError: res.code !== 0 };
+      return { output: `${label(ctx, ws)}$ ${argv.join(" ")}\n${status}\n${output}`, isError: res.code !== 0 };
     },
   },
   {
     spec: {
       name: "show_diff",
-      description: "Show the current diff of all your changes.",
-      inputSchema: { type: "object", properties: {} },
+      description: "Show the current diff of all your changes, in every repository unless one is named.",
+      inputSchema: { type: "object", properties: { ...REPO_PROP } },
     },
-    handler: async (_input, { ws }) => (await ws.diff()) || "(no changes yet)",
+    handler: async (input, ctx) => {
+      const targets = typeof input.repo === "string" || ctx.repos.length === 1 ? [pick(input, ctx)] : ctx.repos;
+      const parts: string[] = [];
+      for (const { ws } of targets) {
+        const diff = await ws.diff();
+        if (diff) parts.push(ctx.repos.length > 1 ? `### ${ws.name}\n${diff}` : diff);
+      }
+      return parts.join("\n") || "(no changes yet)";
+    },
   },
   {
     spec: {
@@ -207,6 +257,10 @@ const tools: Tool[] = [
     },
   },
 ];
+
+function label(ctx: ToolContext, ws: Workspace): string {
+  return ctx.repos.length > 1 ? `${ws.name}/` : "";
+}
 
 export const TOOL_SPECS: ToolSpec[] = tools.map((t) => t.spec);
 
@@ -232,5 +286,3 @@ export async function executeTool(
     };
   }
 }
-
-export { git };

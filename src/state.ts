@@ -4,29 +4,44 @@ import { join } from "node:path";
 import { t2prHome } from "./config.js";
 import type { GateResult, Message, ReviewVerdict, RunStatus, Ticket, Usage } from "./types.js";
 
+/** One repository taking part in a run. */
+export interface RepoState {
+  /** Short name the agent uses to address this repo, e.g. "api". */
+  name: string;
+  repoRoot: string;
+  worktreeDir: string;
+  branch: string;
+  baseBranch: string;
+  /** Commit the branch started from. Changes are measured against it. */
+  baseSha?: string;
+  commitSha?: string;
+  prUrl?: string;
+}
+
 /**
  * Everything needed to resume a run. Saved after every model turn and
  * before any tool runs, so a crash never loses a decision the model made
  * and a resumed run never asks the model the same question twice.
  */
 export interface RunState {
-  version: 1;
+  version: 2;
   runId: string;
   ticket: Ticket;
-  repoRoot: string;
-  worktreeDir: string;
-  branch: string;
-  baseBranch: string;
+  engine: string;
+  repos: RepoState[];
   status: RunStatus;
+  /** Conversation for the tool-loop engine. Empty for external engines. */
   messages: Message[];
   steps: number;
   usage: Usage;
   fixAttempts: number;
+  /** Set once the agent says it is done, until gates and review finish. */
+  awaitingEvaluation?: boolean;
+  /** Feedback waiting to be given to the agent on its next turn. */
+  pendingFeedback?: string[];
   gates: GateResult[];
   review?: ReviewVerdict;
   summary?: string;
-  commitSha?: string;
-  prUrl?: string;
   error?: string;
   createdAt: string;
   updatedAt: string;
@@ -36,14 +51,18 @@ export function runDir(runId: string): string {
   return join(t2prHome(), "runs", runId);
 }
 
-export function worktreeDirFor(runId: string): string {
+/** All of a run's worktrees sit side by side in one folder, one per repo. */
+export function runWorkRoot(runId: string): string {
   return join(t2prHome(), "worktrees", runId);
 }
 
-/** Deterministic run id: same ticket and repo resume the same run. */
-export function runIdFor(ticketId: string, repoName: string): string {
-  const clean = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
-  return `${clean(repoName)}--${clean(ticketId)}`;
+function slug(s: string): string {
+  return s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+}
+
+/** Deterministic run id: the same ticket on the same repos resumes the same run. */
+export function runIdFor(ticketId: string, repoNames: string[]): string {
+  return `${[...repoNames].sort().map(slug).join("+")}--${slug(ticketId)}`;
 }
 
 /** Atomic write: a crash mid-save leaves the previous checkpoint intact. */
@@ -59,5 +78,9 @@ export async function saveState(state: RunState): Promise<void> {
 export async function loadState(runId: string): Promise<RunState | undefined> {
   const file = join(runDir(runId), "state.json");
   if (!existsSync(file)) return undefined;
-  return JSON.parse(await readFile(file, "utf8")) as RunState;
+  const state = JSON.parse(await readFile(file, "utf8")) as RunState;
+  if (state.version !== 2) {
+    throw new Error(`run ${runId} was saved by an older version; rerun with --fresh`);
+  }
+  return state;
 }

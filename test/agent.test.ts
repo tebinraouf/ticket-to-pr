@@ -81,11 +81,11 @@ describe("runTicket", () => {
     expect(state.steps).toBe(5);
     expect(state.gates.every((g) => g.passed)).toBe(true);
     expect(state.review?.verdict).toBe("approve");
-    expect(state.commitSha).toMatch(/^[0-9a-f]{40}$/);
+    expect(state.repos[0]!.commitSha).toMatch(/^[0-9a-f]{40}$/);
 
     // The developer's checkout is untouched; the work lives on the agent's branch.
     expect(await readFile(`${repo}/src/money.js`, "utf8")).not.toContain("remainder");
-    const files = await git(["show", "--name-only", "--format=", state.branch], repo);
+    const files = await git(["show", "--name-only", "--format=", state.repos[0]!.branch], repo);
     expect(files.trim().split("\n").sort()).toEqual(["src/money.js", "test/split.test.js"]);
 
     const types = await traceTypes(tracePath);
@@ -104,7 +104,7 @@ describe("runTicket", () => {
     const { state, tracePath } = await runTicket({ repoRoot: repo, ticket, provider, reviewer: approve(), dryRun: true });
 
     expect(state.status).toBe("ready");
-    expect(existsSync(`${state.worktreeDir}/.github/workflows/ci.yml`)).toBe(false);
+    expect(existsSync(`${state.repos[0]!.worktreeDir}/.github/workflows/ci.yml`)).toBe(false);
     const results = state.messages.flatMap((m) => m.content).filter((b) => b.type === "tool_result");
     expect(results[0]).toMatchObject({ isError: true });
     expect((await traceTypes(tracePath)).filter((t) => t === "guardrail")).toHaveLength(2);
@@ -157,7 +157,7 @@ describe("runTicket", () => {
     });
     expect(state.status).toBe("gates_failed");
     expect(state.error).toContain("has_changes");
-    expect(state.commitSha).toBeUndefined();
+    expect(state.repos[0]!.commitSha).toBeUndefined();
   });
 
   it("stops at the step budget", async () => {
@@ -217,7 +217,7 @@ describe("runTicket", () => {
     const resumed = new ScriptedProvider(steps.slice(2));
     const second = await runTicket({ repoRoot: repo, ticket, provider: resumed, reviewer: approve(), dryRun: true });
     expect(second.state.status).toBe("ready");
-    expect(await readFile(`${second.state.worktreeDir}/src/money.js`, "utf8")).toContain("remainder");
+    expect(await readFile(`${second.state.repos[0]!.worktreeDir}/src/money.js`, "utf8")).toContain("remainder");
   });
 
   it("is idempotent: a finished ticket is not run twice", async () => {

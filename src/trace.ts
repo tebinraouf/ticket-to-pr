@@ -3,15 +3,16 @@ import { join } from "node:path";
 import { runDir } from "./state.js";
 
 export type TraceEvent =
-  | { type: "run_started"; ticketId: string; resumed: boolean }
+  | { type: "run_started"; ticketId: string; resumed: boolean; engine: string; repos: string[] }
   | { type: "model_call"; step: number; inputTokens: number; outputTokens: number; ms: number; stopReason: string }
   | { type: "tool_call"; step: number; tool: string; input: unknown; ok: boolean; ms: number; output: string }
+  | { type: "external_agent"; step: number; command: string; code: number; timedOut: boolean; ms: number; output: string }
   | { type: "guardrail"; step: number; rule: string; detail: string }
   | { type: "gate"; name: string; passed: boolean; detail: string }
   | { type: "review"; verdict: string; issues: string[] }
   | { type: "fix_attempt"; attempt: number; reasons: string[] }
-  | { type: "commit"; sha: string; files: string[] }
-  | { type: "pr"; url: string; reused: boolean }
+  | { type: "commit"; repo: string; sha: string; files: string[] }
+  | { type: "pr"; repo: string; url: string; reused: boolean }
   | { type: "run_finished"; status: string; steps: number; totalTokens: number; error?: string };
 
 /**
@@ -44,6 +45,12 @@ function format(e: TraceEvent): string {
       return `  · step ${e.step}: model ${e.stopReason} (${e.inputTokens}+${e.outputTokens} tokens, ${e.ms}ms)`;
     case "tool_call":
       return `    ${e.ok ? "✓" : "✗"} ${e.tool} ${summarize(e.input)}`;
+    case "external_agent":
+      return `  · step ${e.step}: ${e.command} ${e.timedOut ? "timed out" : `exited ${e.code}`} (${Math.round(e.ms / 1000)}s)`;
+    case "commit":
+      return `  ✓ commit ${e.repo} ${e.sha.slice(0, 8)} (${e.files.length} files)`;
+    case "pr":
+      return `  ✓ pr ${e.repo}: ${e.url}${e.reused ? " (existing)" : ""}`;
     case "guardrail":
       return `    ⛔ ${e.rule}: ${e.detail}`;
     case "gate":

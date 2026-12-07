@@ -41,3 +41,20 @@ Eval tickets carry tests the agent never sees. Passing its own tests shows the a
 ## 8. A provider interface instead of the SDK in the loop
 
 The loop depends on a small interface. That keeps the guardrails and the loop testable offline with a scripted model, and swapping providers touches one file.
+
+## 9. The engine is replaceable, the harness is not
+
+Writing the code is one step in the run, behind an `Engine` interface. The built-in tool loop is one engine; a coding agent CLI the developer already uses is another. Worktrees, gates, review, fix attempts, commits and PRs belong to the harness and do not change with the engine.
+
+Coding agents improve quickly and teams already pay for one. What they don't provide out of the box is the part a team needs before letting one open PRs: checks it can't skip, a review it can't talk its way past, limits, and a record of what happened. Keeping those in the harness means the agent can be swapped without loosening them.
+
+The trade-off is that an outside agent's own tools are not ours to guard call by call. So the checks that matter for it run on the result: protected paths, diff size, tests, the branch not moving, and the review. The agent also runs with a minimal environment that only passes the variables named in `config.json`.
+
+## 10. One review across all repos, one PR per repo
+
+A ticket that touches an API and its client is one change, even though it lands as two PRs. Gates run per repo because each repo has its own tests and rules. The review sees every diff together, because the likeliest bug in a cross-repo change is the two sides disagreeing, and a reviewer that sees one side can't catch that. PRs stay one per repo so each team reviews and merges in its own repo, and each PR links to the others.
+
+## 11. Diff against the starting commit
+
+Every diff, gate and commit is measured from the commit the branch started at. The tool loop never commits, but an outside agent might, possibly several times. Measuring from the start means both cases produce the same diff, and the final commit squashes whatever the agent did into one reviewable commit.
+

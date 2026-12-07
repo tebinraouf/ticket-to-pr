@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { spawn } from "node:child_process";
 
 export interface ExecResult {
   code: number;
@@ -8,7 +8,7 @@ export interface ExecResult {
 }
 
 /** Environment variables a child process may inherit. Secrets are never passed. */
-const SAFE_ENV_KEYS = ["PATH", "HOME", "LANG", "TERM", "TMPDIR", "SystemRoot", "PATHEXT"];
+const SAFE_ENV_KEYS = ["PATH", "HOME", "USER", "LANG", "TERM", "TMPDIR", "SystemRoot", "PATHEXT", "APPDATA", "LOCALAPPDATA", "USERPROFILE"];
 
 export function safeEnv(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { CI: "1", NO_COLOR: "1" };
@@ -18,34 +18,58 @@ export function safeEnv(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
   return { ...env, ...extra };
 }
 
+/** Copies the named variables from this process, for commands that need them. */
+export function passEnv(names: string[] = []): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const name of names) {
+    const value = process.env[name];
+    if (value !== undefined) out[name] = value;
+  }
+  return out;
+}
+
+const MAX_CAPTURE = 10 * 1024 * 1024;
+
 /** Runs argv without a shell, so arguments are never interpreted. */
 export function run(
   argv: string[],
-  opts: { cwd: string; timeoutSec?: number; env?: NodeJS.ProcessEnv } ,
+  opts: { cwd: string; timeoutSec?: number; env?: NodeJS.ProcessEnv; input?: string },
 ): Promise<ExecResult> {
   const [cmd, ...args] = argv;
   if (!cmd) throw new Error("empty command");
   return new Promise((resolve) => {
-    execFile(
-      cmd,
-      args,
-      {
-        cwd: opts.cwd,
-        env: opts.env ?? safeEnv(),
-        timeout: (opts.timeoutSec ?? 120) * 1000,
-        maxBuffer: 10 * 1024 * 1024,
-        shell: false,
-      },
-      (error, stdout, stderr) => {
-        const err = error as (NodeJS.ErrnoException & { code?: number | string; killed?: boolean }) | null;
-        resolve({
-          code: err ? (typeof err.code === "number" ? err.code : 1) : 0,
-          stdout: String(stdout),
-          stderr: String(stderr) || (err && typeof err.code === "string" ? err.message : ""),
-          timedOut: Boolean(err?.killed),
-        });
-      },
-    );
+    let stdout = "";
+    let stderr = "";
+    let timedOut = false;
+    let settled = false;
+    const child = spawn(cmd, args, {
+      cwd: opts.cwd,
+      env: opts.env ?? safeEnv(),
+      shell: false,
+      stdio: [opts.input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
+    });
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill("SIGKILL");
+    }, (opts.timeoutSec ?? 120) * 1000);
+    child.stdout!.on("data", (d: Buffer) => {
+      if (stdout.length < MAX_CAPTURE) stdout += d.toString();
+    });
+    child.stderr!.on("data", (d: Buffer) => {
+      if (stderr.length < MAX_CAPTURE) stderr += d.toString();
+    });
+    const done = (code: number, extraErr = "") => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve({ code, stdout, stderr: stderr + extraErr, timedOut });
+    };
+    child.on("error", (err) => done(127, err.message));
+    child.on("close", (code) => done(code ?? 1));
+    if (opts.input !== undefined && child.stdin) {
+      child.stdin.on("error", () => undefined);
+      child.stdin.end(opts.input);
+    }
   });
 }
 

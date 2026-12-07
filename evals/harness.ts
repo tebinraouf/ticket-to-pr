@@ -22,3 +22,23 @@ export async function makeFixtureRepo(): Promise<{ repo: string; home: string }>
   process.env.T2PR_HOME = home;
   return { repo, home };
 }
+
+/**
+ * Several copies of the fixture as separate repositories, for tickets that
+ * span repos. They share one T2PR_HOME.
+ */
+export async function makeFixtureRepos(names: string[]): Promise<{ repos: Record<string, string>; home: string }> {
+  const base = await mkdtemp(join(tmpdir(), "t2pr-multi-"));
+  const repos: Record<string, string> = {};
+  for (const name of names) {
+    const repo = join(base, name);
+    await cp(FIXTURE_DIR, repo, { recursive: true });
+    await git(["init", "-q", "-b", "main"], repo);
+    await git(["add", "--all"], repo);
+    await git(["commit", "-q", "-m", "initial"], repo);
+    repos[name] = repo;
+  }
+  const home = join(base, "home");
+  process.env.T2PR_HOME = home;
+  return { repos, home };
+}

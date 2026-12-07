@@ -1,41 +1,45 @@
 import { git, run, safeEnv } from "./exec.js";
-import type { RunState } from "./state.js";
+import type { RepoState, RunState } from "./state.js";
 
 /**
- * Opens a draft pull request with the GitHub CLI. Idempotent: if a PR
- * already exists for the branch, it is reused instead of duplicated.
+ * Opens a draft pull request for one repo with the GitHub CLI. Idempotent:
+ * if a PR already exists for the branch, it is reused instead of duplicated.
  * Draft is deliberate: a human approves before anything merges.
  */
 export async function openDraftPr(
-  state: RunState,
+  repo: RepoState,
+  title: string,
   body: string,
 ): Promise<{ url: string; reused: boolean }> {
-  const cwd = state.worktreeDir;
-  await git(["push", "--set-upstream", "origin", state.branch], cwd);
+  const cwd = repo.worktreeDir;
+  await git(["push", "--set-upstream", "origin", repo.branch], cwd);
 
   const env = safeEnv(ghEnv());
   const existing = await run(
-    ["gh", "pr", "list", "--head", state.branch, "--state", "open", "--json", "url", "--jq", ".[0].url"],
+    ["gh", "pr", "list", "--head", repo.branch, "--state", "open", "--json", "url", "--jq", ".[0].url"],
     { cwd, env },
   );
   const url = existing.stdout.trim();
   if (existing.code === 0 && url) return { url, reused: true };
 
   const created = await run(
-    [
-      "gh", "pr", "create",
-      "--draft",
-      "--base", state.baseBranch,
-      "--head", state.branch,
-      "--title", `${state.ticket.id}: ${state.ticket.title}`,
-      "--body", body,
-    ],
+    ["gh", "pr", "create", "--draft", "--base", repo.baseBranch, "--head", repo.branch, "--title", title, "--body", body],
     { cwd, env },
   );
   if (created.code !== 0) {
-    throw new Error(`gh pr create failed: ${created.stderr.trim() || created.stdout.trim()}`);
+    throw new Error(`gh pr create failed in ${repo.name}: ${created.stderr.trim() || created.stdout.trim()}`);
   }
   return { url: created.stdout.trim().split("\n").pop() ?? "", reused: false };
+}
+
+/** Rewrites a PR's description, used to add links once every PR exists. */
+export async function updatePrBody(repo: RepoState, body: string): Promise<void> {
+  if (!repo.prUrl) return;
+  const res = await run(["gh", "pr", "edit", repo.prUrl, "--body", body], {
+    cwd: repo.worktreeDir,
+    env: safeEnv(ghEnv()),
+  });
+  if (res.code !== 0) throw new Error(`gh pr edit failed in ${repo.name}: ${res.stderr.trim()}`);
 }
 
 /** Only the GitHub tokens gh needs, passed to gh alone, never to repo commands. */
@@ -48,30 +52,49 @@ function ghEnv(): Record<string, string> {
   return env;
 }
 
-export function prBody(state: RunState): string {
+export function prTitle(state: RunState): string {
+  return `${state.ticket.id}: ${state.ticket.title}`;
+}
+
+/**
+ * Description for one repo's PR. With several repos, it lists the sibling
+ * PRs so reviewers see the whole change and merge them together.
+ */
+export function prBody(state: RunState, repo: RepoState): string {
+  const multi = state.repos.length > 1;
+  const mine = (name: string) => !multi || name === "has_changes" || name.startsWith(`${repo.name}/`);
   const gates = state.gates
+    .filter((g) => mine(g.name))
     .map((g) => `- ${g.passed ? "✅" : "❌"} **${g.name}**: ${g.detail.split("\n")[0]}`)
     .join("\n");
   const review = state.review
     ? `**${state.review.verdict}**${state.review.issues.length ? `\n${state.review.issues.map((i) => `- ${i}`).join("\n")}` : ""}`
     : "not run";
   const tokens = state.usage.inputTokens + state.usage.outputTokens;
+  const siblings = state.repos.filter((r) => r.name !== repo.name && r.commitSha);
+  const related = siblings.length
+    ? `\n## Related pull requests
+This ticket changes ${siblings.length + 1} repositories. Review and merge these together:
+${siblings.map((r) => `- ${r.name}: ${r.prUrl ?? "(pending)"}`).join("\n")}
+`
+    : "";
   return `## Summary
 ${state.summary ?? "(no summary)"}
 
 ## Ticket
 ${state.ticket.id}: ${state.ticket.title}
-
+${related}
 ## Gates
 ${gates}
 
 ## Independent review
-${review}
+${review}${multi ? "\n\n_The review covered the change across all repositories._" : ""}
 
 ## Run
 - Run id: \`${state.runId}\`
-- Model turns: ${state.steps}
-- Tokens: ${tokens.toLocaleString("en-US")}
+- Engine: ${state.engine}
+- Steps: ${state.steps}
+- Tokens: ${tokens ? tokens.toLocaleString("en-US") : "not reported"}
 - Fix attempts: ${state.fixAttempts}
 
 _Opened as a draft by ticket-to-pr. A human reviews and approves before merge._`;
