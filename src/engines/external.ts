@@ -1,3 +1,4 @@
+import { basename } from "node:path";
 import type { ExternalCommand } from "../config.js";
 import { buildExternalPrompt } from "../context.js";
 import { git, passEnv, run, safeEnv } from "../exec.js";
@@ -18,7 +19,7 @@ export class ExternalAgentEngine implements Engine {
   readonly name: string;
 
   constructor(private readonly cmd: ExternalCommand) {
-    this.name = `external:${cmd.command[0] ?? "?"}`;
+    this.name = `external:${basename(cmd.command[0] ?? "?")}`;
   }
 
   async implement(ctx: EngineContext, feedback?: string[]): Promise<{ summary: string }> {

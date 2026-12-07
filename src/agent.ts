@@ -58,7 +58,7 @@ export interface RunResult {
  * and finished runs are returned as-is rather than repeated.
  */
 export async function runTicket(opts: RunOptions): Promise<RunResult> {
-  const inputs = normaliseRepos(opts);
+  const inputs = resolveRepos(opts.repos?.length ? opts.repos : opts.repoRoot ? [{ path: opts.repoRoot }] : []);
   const engine = opts.engine ?? (opts.provider ? new ToolLoopEngine(opts.provider) : undefined);
   const reviewer = opts.reviewer ?? opts.provider;
   if (!engine) throw new Error("runTicket needs an engine or a provider");
@@ -218,8 +218,8 @@ async function evaluate(
   return verdict.verdict === "approve" ? [] : verdict.issues.map((i) => `reviewer: ${i}`);
 }
 
-function normaliseRepos(opts: RunOptions): Required<RepoInput>[] {
-  const raw = opts.repos?.length ? opts.repos : opts.repoRoot ? [{ path: opts.repoRoot }] : [];
+/** Resolves paths, fills in default names and rejects bad or duplicate names. */
+export function resolveRepos(raw: RepoInput[]): Required<RepoInput>[] {
   if (raw.length === 0) throw new Error("no repository given");
   const out = raw.map((r) => {
     const path = realpathSync(r.path);

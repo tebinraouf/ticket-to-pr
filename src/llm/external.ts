@@ -1,6 +1,6 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import type { ExternalCommand } from "../config.js";
 import { passEnv, run, safeEnv } from "../exec.js";
 import type { CompletionRequest, CompletionResponse, ModelProvider } from "../types.js";
@@ -30,7 +30,7 @@ export class ExternalCliProvider implements ModelProvider {
   readonly name: string;
 
   constructor(private readonly cmd: ExternalCommand) {
-    this.name = `external:${cmd.command[0] ?? "?"}`;
+    this.name = `external:${basename(cmd.command[0] ?? "?")}`;
   }
 
   async complete(req: CompletionRequest): Promise<CompletionResponse> {

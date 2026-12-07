@@ -58,3 +58,9 @@ A ticket that touches an API and its client is one change, even though it lands 
 
 Every diff, gate and commit is measured from the commit the branch started at. The tool loop never commits, but an outside agent might, possibly several times. Measuring from the start means both cases produce the same diff, and the final commit squashes whatever the agent did into one reviewable commit.
 
+## 12. A local UI with no build step
+
+The UI is one HTML page served by a small Node server, with no framework and no bundler. It reads the same state and trace files the CLI writes, so it needs no database and shows runs started anywhere. Untrusted text (tickets, diffs, agent output) is always inserted as text, never as HTML.
+
+It can start runs, which means a web page can make the machine run commands. So it binds to 127.0.0.1, every API call needs a random token from the startup link, and the Host header must be a loopback name to block DNS rebinding. `--read-only` removes the start endpoint entirely.
+

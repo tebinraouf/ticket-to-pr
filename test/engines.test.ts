@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { runTicket } from "../src/agent.js";
 import { extractSummary, ExternalAgentEngine } from "../src/engines/external.js";
@@ -134,7 +134,7 @@ describe("external agent engine", () => {
     });
     expect(state.error).toBeUndefined();
     expect(state.status).toBe("ready");
-    expect(state.engine).toBe(`external:${NODE}`);
+    expect(state.engine).toBe(`external:${basename(NODE)}`);
     expect(state.steps).toBe(1);
     expect(state.summary).toBe("Distribute leftover cents so shares add up to the total.");
     expect(state.review?.verdict).toBe("approve");

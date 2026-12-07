@@ -3,21 +3,18 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { runTicket, type RepoInput } from "./agent.js";
-import { loadConfig, loadLocalSettings, t2prHome } from "./config.js";
-import { ExternalAgentEngine } from "./engines/external.js";
-import { ToolLoopEngine } from "./engines/tool-loop.js";
-import type { Engine } from "./engines/types.js";
-import { AnthropicProvider } from "./llm/anthropic.js";
-import { ExternalCliProvider } from "./llm/external.js";
+import { t2prHome } from "./config.js";
+import { pickEngine } from "./engine-select.js";
+import { startUi } from "./ui/server.js";
 import { loadState, runDir } from "./state.js";
 import { loadTicket } from "./ticket.js";
-import type { ModelProvider } from "./types.js";
 
 const HELP = `ticket-to-pr: turn a ticket into reviewed, tested draft pull requests
 
 Usage:
   t2pr run --ticket <file.md|file.json> [--repo <path> | --repo name=path ...]
            [--engine api|external] [--model <id>] [--dry-run] [--fresh]
+  t2pr ui [--port 4317] [--read-only]
   t2pr status <run-id>
   t2pr trace <run-id>
 
@@ -31,6 +28,8 @@ Options:
   --dry-run   Commit on local branches, but do not push or open PRs
   --fresh     Discard any previous run for this ticket and start over
   --quiet     Do not print progress
+  --port      Port for the UI, on 127.0.0.1 only (default 4317)
+  --read-only UI shows runs but cannot start them
 
 Environment:
   ANTHROPIC_API_KEY   needed by the api engine
@@ -49,6 +48,8 @@ async function main(): Promise<number> {
       fresh: { type: "boolean", default: false },
       model: { type: "string" },
       quiet: { type: "boolean", default: false },
+      port: { type: "string", default: "4317" },
+      "read-only": { type: "boolean", default: false },
       help: { type: "boolean", short: "h", default: false },
     },
   });
@@ -56,6 +57,18 @@ async function main(): Promise<number> {
 
   if (values.help || !command) {
     process.stdout.write(HELP);
+    return 0;
+  }
+
+  if (command === "ui") {
+    const ui = await startUi({ port: Number(values.port), allowStart: !values["read-only"] });
+    console.error(`ticket-to-pr UI running. Open this link (it holds this session's access token):\n\n  ${ui.url}\n`);
+    console.error(`Runs from ${t2prHome()}. Ctrl+C to stop.`);
+    await new Promise<void>((resolve) => {
+      process.once("SIGINT", resolve);
+      process.once("SIGTERM", resolve);
+    });
+    await ui.close();
     return 0;
   }
 
@@ -118,31 +131,6 @@ function parseRepos(values: string[]): RepoInput[] {
     }
     return { path: v };
   });
-}
-
-/**
- * Engine choice: --engine, then config.json, then "api" if an API key is
- * set, else "external" if an agent command is configured.
- */
-function pickEngine(flag: string | undefined, modelFlag: string | undefined, firstRepo: string): { engine: Engine; reviewer: ModelProvider } {
-  const local = loadLocalSettings();
-  const choice = flag ?? local.engine ?? (process.env.ANTHROPIC_API_KEY ? "api" : local.externalAgent ? "external" : "api");
-
-  if (choice === "external") {
-    if (!local.externalAgent) {
-      throw new Error(
-        `--engine external needs "externalAgent" in ${join(t2prHome(), "config.json")}. See README "Running without an API key".`,
-      );
-    }
-    const reviewer = local.externalReviewer ?? local.externalAgent;
-    return { engine: new ExternalAgentEngine(local.externalAgent), reviewer: new ExternalCliProvider(reviewer) };
-  }
-  if (choice !== "api") throw new Error(`unknown engine "${choice}"; use api or external`);
-
-  const config = loadConfig(firstRepo, modelFlag ? { model: modelFlag } : local.model ? { model: local.model } : {});
-  const provider = new AnthropicProvider(config.model);
-  const reviewer = config.reviewModel ? new AnthropicProvider(config.reviewModel) : provider;
-  return { engine: new ToolLoopEngine(provider), reviewer };
 }
 
 main().then(

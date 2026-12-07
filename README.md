@@ -22,6 +22,18 @@ The engine is the part that writes code. It can be the built-in tool loop on a m
 6. Any failure goes back to the agent as feedback, up to a configured number of attempts.
 7. On success it commits and opens a draft PR. A person still approves the merge.
 
+## UI
+
+```bash
+npx tsx src/cli.ts ui
+```
+
+This starts a local web UI and prints a link. It shows every run in `$T2PR_HOME`: status, each repo's branch, commit and PR, the gates, the review verdict, a timeline built from the trace, the diff per repo, and the ticket. Running runs update live, including ones started from a terminal. The New run button starts a run from the browser with a Markdown ticket, one or more repo paths, the engine and a dry-run switch (on by default).
+
+![A two-repo run in the UI](docs/ui-run.png)
+
+The server listens on 127.0.0.1 only. Every API call needs the token in the printed link, and requests with a non-loopback Host header are refused, so another site open in the same browser can't read your runs or start one. Pass `--read-only` to turn off starting runs, and `--port` to change the port (default 4317). The page has no dependencies and loads nothing from the internet.
+
 ## Guardrails
 
 | Risk | What the harness does |
@@ -107,6 +119,7 @@ npx tsx src/cli.ts run --repo ../my-service --ticket tickets/PAY-42.md
 
 npx tsx src/cli.ts status <run-id>
 npx tsx src/cli.ts trace <run-id>
+npx tsx src/cli.ts ui
 ```
 
 A ticket can be Markdown:
@@ -146,7 +159,7 @@ See `src/config.ts` for every option and its default.
 npm test
 ```
 
-The unit tests use a scripted model and a fake agent CLI, so they run offline and cover both engines end to end: the happy path, refused writes, failing checks sent back for a fix, reviewer feedback, a review that can't be parsed, budget limits, resuming after a crash, replaying tools that were saved but never ran, idempotent re-runs, tickets across two repos, an outside agent that commits on its own, edits CI config, switches branch or crashes, and secrets not reaching the outside agent.
+The unit tests use a scripted model and a fake agent CLI, so they run offline and cover both engines end to end: the happy path, refused writes, failing checks sent back for a fix, reviewer feedback, a review that can't be parsed, budget limits, resuming after a crash, replaying tools that were saved but never ran, idempotent re-runs, the UI's token and host checks and starting a run from it, tickets across two repos, an outside agent that commits on its own, edits CI config, switches branch or crashes, and secrets not reaching the outside agent.
 
 ## Layout
 
@@ -161,6 +174,7 @@ src/
   state.ts       checkpoints
   trace.ts       JSONL traces
   github.ts      draft PRs, reused if open, linked across repos
+  ui/            local web UI: server and a single-file page
   llm/           provider interface: API, CLI-backed reviewer, scripted
 evals/           fixture repo, tickets, hidden tests, runner
 docs/            architecture and design decisions

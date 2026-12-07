@@ -1,0 +1,271 @@
+import { randomBytes, timingSafeEqual } from "node:crypto";
+import { existsSync } from "node:fs";
+import { readdir, readFile } from "node:fs/promises";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
+import { join } from "node:path";
+import { resolveRepos, runTicket, type RepoInput } from "../agent.js";
+import { t2prHome } from "../config.js";
+import { pickEngine } from "../engine-select.js";
+import { run } from "../exec.js";
+import { loadState, runDir, runIdFor, type RunState } from "../state.js";
+import { parseMarkdownTicket } from "../ticket.js";
+import { PAGE } from "./page.js";
+
+export interface UiOptions {
+  port?: number;
+  /** Allow starting runs from the browser. */
+  allowStart?: boolean;
+  /** Fixed token, for tests. A random one is made otherwise. */
+  token?: string;
+}
+
+export interface UiHandle {
+  server: Server;
+  url: string;
+  token: string;
+  close(): Promise<void>;
+}
+
+const MAX_BODY = 256 * 1024;
+
+/**
+ * A small local web UI over the run records in $T2PR_HOME.
+ *
+ * It listens on 127.0.0.1 only. Every API call needs the token printed at
+ * startup, and the Host header must be a loopback name, so another site in
+ * the same browser cannot read runs or start one (including through DNS
+ * rebinding). The page itself holds no data until it has the token.
+ */
+export async function startUi(opts: UiOptions = {}): Promise<UiHandle> {
+  const token = opts.token ?? randomBytes(18).toString("base64url");
+  const active = new Map<string, Promise<unknown>>();
+
+  const server = createServer((req, res) => {
+    handle(req, res).catch((err: unknown) => {
+      send(res, 500, { error: err instanceof Error ? err.message : String(err) });
+    });
+  });
+
+  async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const host = (req.headers.host ?? "").replace(/:\d+$/, "");
+    if (!["127.0.0.1", "localhost", "[::1]"].includes(host)) {
+      return send(res, 403, { error: "forbidden host" });
+    }
+    const url = new URL(req.url ?? "/", "http://localhost");
+
+    if (req.method === "GET" && url.pathname === "/") {
+      res.writeHead(200, {
+        "content-type": "text/html; charset=utf-8",
+        "content-security-policy": "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+        "referrer-policy": "no-referrer",
+        "x-content-type-options": "nosniff",
+      });
+      res.end(PAGE);
+      return;
+    }
+
+    if (!url.pathname.startsWith("/api/")) return send(res, 404, { error: "not found" });
+    if (!tokenOk(req.headers["x-t2pr-token"], token)) return send(res, 401, { error: "missing or wrong token" });
+
+    if (req.method === "GET" && url.pathname === "/api/info") {
+      return send(res, 200, { home: t2prHome(), allowStart: Boolean(opts.allowStart) });
+    }
+
+    if (req.method === "GET" && url.pathname === "/api/runs") {
+      return send(res, 200, { runs: await listRuns(active) });
+    }
+
+    const m = url.pathname.match(/^\/api\/runs\/([^/]+)(\/diff)?$/);
+    if (req.method === "GET" && m) {
+      const runId = decodeURIComponent(m[1]!);
+      if (!/^[A-Za-z0-9._+-]+$/.test(runId)) return send(res, 400, { error: "bad run id" });
+      const state = await safeLoad(runId);
+      if (!state) return send(res, 404, { error: "no such run" });
+      if (m[2]) return send(res, 200, { repos: await repoDiffs(state) });
+      const { messages, ...rest } = state;
+      return send(res, 200, {
+        run: { ...rest, active: active.has(runId), messageCount: messages.length },
+        trace: await readTrace(runId),
+      });
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/runs") {
+      if (!opts.allowStart) return send(res, 403, { error: "this UI was started read-only" });
+      try {
+        const body = JSON.parse(await readBody(req)) as StartRequest;
+        return send(res, 202, startRun(body, active));
+      } catch (err) {
+        return send(res, 400, { error: err instanceof Error ? err.message : String(err) });
+      }
+    }
+
+    return send(res, 404, { error: "not found" });
+  }
+
+  await new Promise<void>((resolve) => server.listen(opts.port ?? 4317, "127.0.0.1", resolve));
+  const { port } = server.address() as AddressInfo;
+  return {
+    server,
+    token,
+    url: `http://127.0.0.1:${port}/#token=${token}`,
+    close: () =>
+      new Promise((resolve) => {
+        server.closeAllConnections();
+        server.close(() => resolve());
+      }),
+  };
+}
+
+interface StartRequest {
+  ticket: string;
+  repos: RepoInput[];
+  engine?: string;
+  model?: string;
+  dryRun?: boolean;
+  fresh?: boolean;
+}
+
+/** Starts a run in this process and returns its id right away. */
+function startRun(body: StartRequest, active: Map<string, Promise<unknown>>): { runId: string } {
+  if (typeof body.ticket !== "string" || !body.ticket.trim()) throw new Error("ticket text is required");
+  if (!Array.isArray(body.repos) || body.repos.length === 0) throw new Error("at least one repository is required");
+  const ticket = parseMarkdownTicket(body.ticket, "TICKET");
+  const repos = resolveRepos(body.repos.map((r) => ({ path: String(r.path), name: r.name ? String(r.name) : undefined })));
+  const runId = runIdFor(ticket.id, repos.map((r) => r.name));
+  if (active.has(runId)) throw new Error(`run ${runId} is already in progress`);
+  const { engine, reviewer } = pickEngine(body.engine, body.model, repos[0]!.path);
+  const work = runTicket({
+    ticket,
+    repos,
+    engine,
+    reviewer,
+    config: body.model ? { model: body.model } : {},
+    dryRun: body.dryRun !== false,
+    fresh: Boolean(body.fresh),
+  }).finally(() => active.delete(runId));
+  active.set(runId, work);
+  work.catch(() => undefined); // failures are recorded in the run state
+  return { runId };
+}
+
+interface RunSummary {
+  runId: string;
+  ticketId: string;
+  title: string;
+  status: string;
+  engine: string;
+  repos: { name: string; prUrl?: string; commitSha?: string }[];
+  steps: number;
+  tokens: number;
+  fixAttempts: number;
+  updatedAt: string;
+  active: boolean;
+  error?: string;
+}
+
+async function listRuns(active: Map<string, unknown>): Promise<RunSummary[]> {
+  const dir = join(t2prHome(), "runs");
+  if (!existsSync(dir)) return [];
+  const out: RunSummary[] = [];
+  for (const runId of await readdir(dir)) {
+    const s = await safeLoad(runId);
+    if (!s) continue;
+    out.push({
+      runId,
+      ticketId: s.ticket.id,
+      title: s.ticket.title,
+      status: s.status,
+      engine: s.engine,
+      repos: s.repos.map((r) => ({ name: r.name, prUrl: r.prUrl, commitSha: r.commitSha })),
+      steps: s.steps,
+      tokens: s.usage.inputTokens + s.usage.outputTokens,
+      fixAttempts: s.fixAttempts,
+      updatedAt: s.updatedAt,
+      active: active.has(runId),
+      error: s.error,
+    });
+  }
+  return out.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+}
+
+/** Old or half-written records are skipped rather than breaking the list. */
+async function safeLoad(runId: string): Promise<RunState | undefined> {
+  try {
+    return await loadState(runId);
+  } catch {
+    return undefined;
+  }
+}
+
+async function readTrace(runId: string): Promise<unknown[]> {
+  const file = join(runDir(runId), "trace.jsonl");
+  if (!existsSync(file)) return [];
+  const lines = (await readFile(file, "utf8")).split("\n").filter(Boolean);
+  const events: unknown[] = [];
+  for (const line of lines.slice(-2000)) {
+    try {
+      events.push(JSON.parse(line));
+    } catch {
+      // a line being written right now
+    }
+  }
+  return events;
+}
+
+const MAX_DIFF = 400_000;
+
+/**
+ * Each repo's change, read without touching the agent's worktree: the
+ * commit if there is one, otherwise tracked changes plus untracked files.
+ */
+async function repoDiffs(state: RunState): Promise<{ name: string; diff: string; truncated: boolean }[]> {
+  const out = [];
+  for (const r of state.repos) {
+    let diff = "";
+    if (r.baseSha && existsSync(r.worktreeDir)) {
+      const target = r.commitSha ? [r.baseSha, r.commitSha] : [r.baseSha];
+      diff = (await run(["git", "diff", "--no-color", ...target], { cwd: r.worktreeDir })).stdout;
+      if (!r.commitSha) {
+        const untracked = (await run(["git", "ls-files", "--others", "--exclude-standard"], { cwd: r.worktreeDir })).stdout
+          .split("\n")
+          .filter(Boolean);
+        for (const f of untracked.slice(0, 200)) {
+          const res = await run(["git", "diff", "--no-color", "--no-index", "/dev/null", f], { cwd: r.worktreeDir });
+          diff += res.stdout;
+        }
+      }
+    }
+    out.push({ name: r.name, diff: diff.slice(0, MAX_DIFF), truncated: diff.length > MAX_DIFF });
+  }
+  return out;
+}
+
+function tokenOk(given: string | string[] | undefined, expected: string): boolean {
+  if (typeof given !== "string") return false;
+  const a = Buffer.from(given);
+  const b = Buffer.from(expected);
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
+function send(res: ServerResponse, code: number, body: unknown): void {
+  if (res.headersSent) return;
+  res.writeHead(code, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
+  res.end(JSON.stringify(body));
+}
+
+function readBody(req: IncomingMessage): Promise<string> {
+  return new Promise((resolve, reject) => {
+    let size = 0;
+    const chunks: Buffer[] = [];
+    req.on("data", (c: Buffer) => {
+      size += c.length;
+      if (size > MAX_BODY) {
+        reject(new Error("request too large"));
+        req.destroy();
+      } else chunks.push(c);
+    });
+    req.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
+    req.on("error", reject);
+  });
+}
