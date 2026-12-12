@@ -18,6 +18,7 @@ The engine is the part that writes code. It can be the built-in tool loop on a m
 2. Loads the repo's own standards (`AGENTS.md`, `CONTRIBUTING.md`) into the prompt.
 3. Runs a tool-calling loop. The model can list, read, search and edit files, and run commands from an allow list.
 4. When the model calls `finish`, the harness runs its own gates: there must be changes, no protected file may change, the diff must stay under a size limit, and the required checks must pass.
+   It also refuses changes that delete, skip or strip assertions from tests. Two advisory results never block but appear in the PR: whether the changed tests fail without the change, and whether a dependency manifest changed.
 5. If the gates pass, a separate review pass reads only the ticket and the diff and returns approve or request changes.
 6. Any failure goes back to the agent as feedback, up to a configured number of attempts.
 7. On success it commits and opens a draft PR. A person still approves the merge.
@@ -111,6 +112,14 @@ npm run eval -- --engine external --trials 3
 ## Stats
 
 `t2pr stats` reads every run in `$T2PR_HOME` and prints how many were delivered, how many passed gates and review first time, average steps and fix attempts, tokens, delivery per engine, and which gates were failing when runs stopped. The UI shows the same numbers above the run list.
+
+## Outcomes
+
+`t2pr outcomes` asks GitHub what happened to every PR the tool opened: merged unchanged, merged after someone else added commits, closed, or still open.
+
+## Doctor
+
+`t2pr doctor --repo ../my-service` checks that a repository is ready before you spend tokens on it: config, base branch, required checks (it runs them), standards files and the write denylist. It exits 1 if anything needs fixing.
 
 ## Usage
 

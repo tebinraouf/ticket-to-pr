@@ -43,7 +43,7 @@ export function computeStats(states: RunState[]): Stats {
       continue;
     }
     for (const g of s.gates) {
-      if (g.passed) continue;
+      if (g.passed || g.advisory) continue;
       // "api/check:test" and "web/check:test" are the same kind of failure.
       const name = g.name.slice(g.name.indexOf("/") + 1);
       gates.set(name, (gates.get(name) ?? 0) + 1);

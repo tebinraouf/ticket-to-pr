@@ -82,11 +82,15 @@ export function prBody(state: RunState, repo: RepoState, events: TraceLine[]): s
   const mine = (name: string) => !multi || name === "has_changes" || name.startsWith(`${repo.name}/`);
   const gates = state.gates
     .filter((g) => mine(g.name))
-    .map((g) => `- ${g.passed ? "✅" : "❌"} **${g.name}**: ${g.detail.split("\n")[0]}`)
+    .map((g) => `- ${g.passed ? "✅" : g.advisory ? "⚠️" : "❌"} **${g.name}**: ${g.detail.split("\n")[0]}`)
     .join("\n");
   const review = state.review
     ? `**${state.review.verdict}**${state.review.issues.length ? `\n${state.review.issues.map((i) => `- ${i}`).join("\n")}` : ""}`
     : "not run";
+  const criteria = state.review?.criteria?.length
+    ? `\n## Acceptance criteria\n${state.review.criteria.map((c) => `- ${c.met ? "✅" : "❌"} ${c.criterion}${c.evidence ? ` (${c.evidence})` : ""}`).join("\n")}\n`
+    : "";
+  const readFirst = state.readFirst?.length ? `\n## Read first\n${state.readFirst.map((f) => `- ${f}`).join("\n")}\n` : "";
   const tokens = state.usage.inputTokens + state.usage.outputTokens;
   const siblings = state.repos.filter((r) => r.name !== repo.name && r.commitSha);
   const related = siblings.length
@@ -100,7 +104,7 @@ ${state.summary ?? "(no summary)"}
 
 ## Ticket
 ${state.ticket.id}: ${state.ticket.title}${state.ticket.url ? `\nRefs ${state.ticket.url}` : ""}
-${related}
+${related}${criteria}${readFirst}
 ## Gates
 ${gates}
 

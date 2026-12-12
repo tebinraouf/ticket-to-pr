@@ -4,8 +4,10 @@ import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { runTicket, type RepoInput } from "./agent.js";
 import { t2prHome } from "./config.js";
+import { doctor, formatDoctor } from "./doctor.js";
 import { pickEngine } from "./engine-select.js";
 import { loadIssueTicket } from "./github.js";
+import { fetchOutcomes, formatOutcomeStats, loadOutcomes, outcomeStats, saveOutcomes, type Outcome } from "./outcomes.js";
 import { startUi } from "./ui/server.js";
 import { loadAllStates, loadState, runDir } from "./state.js";
 import { computeStats, formatStats } from "./stats.js";
@@ -17,7 +19,9 @@ Usage:
   t2pr run (--ticket <file.md|file.json> | --issue <number|url>) [--repo <path> | --repo name=path ...]
            [--engine api|external] [--model <id>] [--dry-run] [--fresh]
   t2pr ui [--port 4317] [--read-only]
+  t2pr doctor [--repo <path>]
   t2pr stats
+  t2pr outcomes
   t2pr status <run-id>
   t2pr trace <run-id>
 
@@ -80,6 +84,30 @@ async function main(): Promise<number> {
 
   if (command === "stats") {
     process.stdout.write(formatStats(computeStats(await loadAllStates())));
+    return 0;
+  }
+
+  if (command === "doctor") {
+    const findings = await doctor(parseRepos(values.repo ?? [process.cwd()])[0]!.path);
+    process.stdout.write(formatDoctor(findings));
+    return findings.every((f) => f.ok) ? 0 : 1;
+  }
+
+  if (command === "outcomes") {
+    const all: Outcome[] = [];
+    for (const state of await loadAllStates()) {
+      if (!state.repos.some((r) => r.prUrl)) continue;
+      try {
+        const outcomes = await fetchOutcomes(state);
+        await saveOutcomes(state.runId, outcomes);
+        all.push(...outcomes);
+      } catch (err) {
+        // One deleted repo must not hide every other result.
+        console.error(`${state.runId}: ${err instanceof Error ? err.message : err} (using last saved result)`);
+        all.push(...(await loadOutcomes(state.runId)));
+      }
+    }
+    process.stdout.write(formatOutcomeStats(outcomeStats(all)));
     return 0;
   }
 

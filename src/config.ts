@@ -34,6 +34,8 @@ export interface AgentConfig {
   standardsFiles: string[];
   /** Base branch to branch from and target with the PR. */
   baseBranch: string;
+  /** Globs that mark a file as a test. Used by the test guard and the red-green check. */
+  testGlobs: string[];
 }
 
 export const DEFAULT_CONFIG: AgentConfig = {
@@ -59,6 +61,7 @@ export const DEFAULT_CONFIG: AgentConfig = {
   commandTimeoutSec: 300,
   standardsFiles: ["AGENTS.md", "CONTRIBUTING.md"],
   baseBranch: "main",
+  testGlobs: ["**/*.test.*", "**/*.spec.*", "**/test/**", "**/tests/**", "**/__tests__/**", "**/*_test.*", "**/test_*.py"],
 };
 
 /** Repo-level overrides live in `.t2pr.json` at the target repo's root. */

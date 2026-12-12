@@ -41,6 +41,8 @@ export interface RunState {
   pendingFeedback?: string[];
   gates: GateResult[];
   review?: ReviewVerdict;
+  /** Files a human should read first, riskiest first, with the reason. */
+  readFirst?: string[];
   summary?: string;
   error?: string;
   createdAt: string;

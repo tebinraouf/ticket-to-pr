@@ -46,7 +46,7 @@ export function timeline(events: TraceLine[], maxChars = Infinity): string {
  * stopped, what exists on disk, and what to type next.
  */
 export function handoffNote(state: RunState, events: TraceLine[]): string {
-  const failedGates = state.gates.filter((g) => !g.passed);
+  const failedGates = state.gates.filter((g) => !g.passed && !g.advisory);
   const tokens = state.usage.inputTokens + state.usage.outputTokens;
   const list = (items: string[]) => items.map((i) => `- ${i}`).join("\n");
 

@@ -62,9 +62,13 @@ export interface GateResult {
   name: string;
   passed: boolean;
   detail: string;
+  /** Shown to the human reviewer but never blocks the run or costs a fix attempt. */
+  advisory?: boolean;
 }
 
 export interface ReviewVerdict {
   verdict: "approve" | "request_changes";
   issues: string[];
+  /** One entry per acceptance criterion, when the ticket has any. */
+  criteria?: { criterion: string; met: boolean; evidence: string }[];
 }

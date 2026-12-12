@@ -236,7 +236,7 @@ function renderDetail() {
   if (!d) return h("div", { class: "empty" }, "Loading…");
   if (d.error) return h("div", { class: "empty" }, d.error);
   const r = d.run;
-  const failedGates = r.gates.filter((g) => !g.passed).length;
+  const failedGates = r.gates.filter((g) => !g.passed && !g.advisory).length;
   return h("div", { class: "wrap" },
     h("div", { class: "row" }, h("span", { class: "mono muted" }, r.ticket.id), pill(r.status, r.active),
       r.status === "running" && !r.active ? h("span", { class: "muted", style: "font-size:12px" }, "not running in this UI; may be in a terminal, or was interrupted") : null),
@@ -264,7 +264,7 @@ function renderDetail() {
         h("h2", {}, "Gates", failedGates ? h("span", { class: "bad" }, " · " + failedGates + " failed") : null),
         h("div", { class: "card" }, r.gates.length ? h("ul", { class: "list" }, r.gates.map((g) => h("li", {},
           h("details", { class: "gate" },
-            h("summary", {}, h("span", { class: g.passed ? "ok" : "bad" }, g.passed ? "✓" : "✗"), h("span", { class: "gname" }, g.name), h("span", { class: "gdetail" }, g.detail.split("\\n")[0])),
+            h("summary", {}, h("span", { class: g.passed ? "ok" : "bad" }, g.passed ? "✓" : g.advisory ? "!" : "✗"), h("span", { class: "gname" }, g.name), h("span", { class: "gdetail" }, g.detail.split("\\n")[0])),
             g.detail.includes("\\n") ? h("pre", {}, g.detail) : null))))
           : h("div", { class: "verdict muted" }, "Not run yet"))),
       h("div", {},

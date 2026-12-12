@@ -6,6 +6,7 @@ import { ToolLoopEngine } from "./engines/tool-loop.js";
 import type { Engine, EngineContext } from "./engines/types.js";
 import { git } from "./exec.js";
 import { openDraftPr, prBody, prTitle, updatePrBody } from "./github.js";
+import { readingOrder, splitDiff } from "./evidence.js";
 import { Budget, BudgetExceededError } from "./guardrails.js";
 import { handoffNote, handoffPath, readTrace } from "./handoff.js";
 import { combinedDiff, reviewDiff, runGates } from "./review.js";
@@ -212,12 +213,14 @@ async function evaluate(
 ): Promise<string[]> {
   state.gates = await runGates(repos);
   for (const g of state.gates) await tracer.emit({ type: "gate", ...g });
-  const failed = state.gates.filter((g) => !g.passed);
+  const failed = state.gates.filter((g) => !g.passed && !g.advisory);
   if (failed.length > 0) {
     delete state.review;
     return failed.map((g) => `${g.name}: ${g.detail}`);
   }
-  const { verdict, usage } = await reviewDiff(reviewer, state.ticket, await combinedDiff(repos), config.maxTokensPerTurn);
+  const diff = await combinedDiff(repos);
+  state.readFirst = readingOrder(splitDiff(diff), config.testGlobs);
+  const { verdict, usage } = await reviewDiff(reviewer, state.ticket, diff, config.maxTokensPerTurn);
   budget.record(usage);
   state.usage = budget.usage;
   state.review = verdict;
