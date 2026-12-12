@@ -27,8 +27,10 @@ export interface AgentConfig {
   setup?: string[];
   /** Command names that must pass before a PR is opened. */
   requiredChecks: string[];
-  /** Globs the agent may never write to. */
+  /** Globs the agent may never write to. A repo's list adds to the defaults. */
   writeDenylist: string[];
+  /** Use only the repo's own `writeDenylist`, e.g. when tickets must edit the lockfile. */
+  replaceDefaultDenylist?: boolean;
   /** Largest diff (added + removed lines) the agent may produce. */
   maxDiffLines: number;
   /** Largest single file the agent may read or write, in bytes. */
@@ -58,7 +60,6 @@ export const DEFAULT_CONFIG: AgentConfig = {
     "**/.env.*",
     "**/*.pem",
     "**/*.key",
-    ".t2pr.json",
     "package-lock.json",
     "**/node_modules/**",
   ],
@@ -78,7 +79,17 @@ export function loadConfig(repoRoot: string, overrides: Partial<AgentConfig> = {
     fromRepo = JSON.parse(readFileSync(file, "utf8")) as Partial<AgentConfig>;
   }
   const config = { ...DEFAULT_CONFIG, ...fromRepo, ...overrides };
-  return { ...config, writeDenylist: [...config.writeDenylist, ...(loadLocalSettings().policy?.writeDenylist ?? [])] };
+  const denied = [
+    ...(config.replaceDefaultDenylist ? [] : DEFAULT_CONFIG.writeDenylist),
+    ...config.writeDenylist,
+    // The files a run is judged by. If it could edit them, one PR could drop
+    // the checks or rewrite the rules for the next run. No setting allows it.
+    ".git/**",
+    ".t2pr.json",
+    ...config.standardsFiles,
+    ...(loadLocalSettings().policy?.writeDenylist ?? []),
+  ];
+  return { ...config, writeDenylist: [...new Set(denied)] };
 }
 
 /** Where runs, traces, worktrees and local settings live. Override with T2PR_HOME. */

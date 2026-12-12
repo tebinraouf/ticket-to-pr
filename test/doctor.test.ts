@@ -39,12 +39,12 @@ describe("doctor", () => {
     expect(check.detail).toContain("exit 3");
   });
 
-  it("flags a denylist that drops .git/**", async () => {
-    await configure({ ...QUICK, writeDenylist: ["**/.env"] });
+  it("flags a denylist that drops .env", async () => {
+    await configure({ ...QUICK, writeDenylist: ["infra/**"], replaceDefaultDenylist: true });
     const denylist = find(await doctor(repo), "write denylist");
     expect(denylist.ok).toBe(false);
-    expect(denylist.detail).toContain(".git/config");
-    expect(denylist.detail).not.toContain(".env");
+    expect(denylist.detail).toContain(".env");
+    expect(denylist.detail).not.toContain(".git/config"); // always protected
   });
 
   it("reports a config that does not parse instead of throwing", async () => {

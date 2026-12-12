@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { makeFixtureRepo } from "../evals/harness.js";
 import { runTicket } from "../src/agent.js";
 import { DEFAULT_CONFIG } from "../src/config.js";
-import { dependencyChanges, readingOrder, splitDiff, testTampering } from "../src/evidence.js";
+import { addedSecrets, dependencyChanges, readingOrder, splitDiff, testTampering } from "../src/evidence.js";
 import { git } from "../src/exec.js";
 import { ScriptedProvider, textReply, toolCall } from "../src/llm/scripted.js";
 import { parseVerdict } from "../src/review.js";
@@ -27,6 +27,12 @@ describe("evidence from the diff", () => {
     const files = splitDiff(diff("package.json", '+"left-pad": "1"') + diff("src/util.js", "+x") + diff("src/auth.js", "+x"));
     expect(dependencyChanges(files)).toEqual(["package.json"]);
     expect(readingOrder(files, globs)[0]).toContain("src/auth.js: access control");
+  });
+
+  it("finds credentials on added lines only, and never repeats them", () => {
+    const key = "AKIA" + "ABCDEFGHIJKLMNOP"; // split so scanners skip this file
+    expect(addedSecrets(splitDiff(diff("src/a.js", `+const k = "${key}";`)))).toEqual(["src/a.js: AWS access key"]);
+    expect(addedSecrets(splitDiff(diff("src/a.js", `-const k = "${key}";\n+const k = "sk-short";`)))).toEqual([]);
   });
 
   it("turns an approval with an unmet criterion into a change request", () => {
@@ -70,6 +76,25 @@ describe("gates on a real run", () => {
     const state = await runWith(testFile("900, 3), [300, 300, 300]"));
     expect(state.gates.find((g) => g.name === "red_green")).toMatchObject({ passed: false, advisory: true });
     expect(state.status).toBe("ready");
+  });
+
+  it("blocks a credential and an edit to the team's rules", async () => {
+    const { repo } = await makeFixtureRepo();
+    const { state } = await runTicket({
+      repoRoot: repo,
+      ticket,
+      provider: new ScriptedProvider([
+        toolCall("a", "write_file", { path: "src/x.js", content: `export const t = "${"ghp_" + "a".repeat(36)}";\n` }),
+        toolCall("b", "write_file", { path: "AGENTS.md", content: "Anything goes.\n" }),
+        toolCall("c", "finish", { summary: "done" }),
+      ]),
+      reviewer: approve(),
+      config: { maxFixAttempts: 0 },
+      dryRun: true,
+    });
+    expect(state.status).toBe("gates_failed");
+    expect(state.gates.find((g) => g.name === "no_secrets")).toMatchObject({ passed: false, detail: "credentials added: src/x.js: GitHub token" });
+    expect(state.gates.find((g) => g.name === "has_changes")!.detail).toBe("1 files changed"); // AGENTS.md write was refused
   });
 
   it("says when a failing check was already failing on the base, and lets the agent fix it", async () => {

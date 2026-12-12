@@ -98,3 +98,23 @@ export function readingOrder(files: FileDiff[], testGlobs: string[]): string[] {
     .slice(0, 5)
     .map((x) => `${x.f.file}: ${x.reasons.join(", ")}`);
 }
+
+const SECRETS: [string, RegExp][] = [
+  ["private key", /-----BEGIN (?:[A-Z]+ )*PRIVATE KEY-----/],
+  ["AWS access key", /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/],
+  ["GitHub token", /\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{40,})/],
+  ["API key (sk-…)", /\bsk-[A-Za-z0-9_-]{32,}/],
+  ["Slack token", /\bxox[abprs]-[A-Za-z0-9-]{10,}/],
+  ["Google API key", /\bAIza[0-9A-Za-z_-]{35}/],
+  ["Stripe live key", /\b[rs]k_live_[0-9A-Za-z]{20,}/],
+];
+
+/**
+ * Known credential formats on added lines, as "file: kind". The value is
+ * never returned, because gate results end up in PRs and traces.
+ * shortcut: matches known formats only, so a plain password passes; run a
+ * dedicated scanner as a required check if that matters.
+ */
+export function addedSecrets(files: FileDiff[]): string[] {
+  return files.flatMap((f) => SECRETS.filter(([, re]) => f.added.some((l) => re.test(l))).map(([kind]) => `${f.file}: ${kind}`));
+}

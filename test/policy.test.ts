@@ -48,9 +48,16 @@ describe("policy", () => {
     expect((await go("P-1")).error).toContain("not allowed");
   });
 
-  it("adds its denylist even when the repo replaces the default one", async () => {
+  it("adds repo and policy denylists to the defaults", async () => {
     await settings({ policy: { writeDenylist: ["infra/**"] } });
-    expect(loadConfig(repo, { writeDenylist: [] }).writeDenylist).toEqual(["infra/**"]);
+    const { writeDenylist } = loadConfig(repo, { writeDenylist: ["migrations/**"] });
+    expect(writeDenylist).toEqual(expect.arrayContaining([".github/**", "migrations/**", "infra/**"]));
+  });
+
+  it("always protects its own config, the standards files and policy paths", async () => {
+    await settings({ policy: { writeDenylist: ["infra/**"] } });
+    const { writeDenylist } = loadConfig(repo, { writeDenylist: [], replaceDefaultDenylist: true });
+    expect(writeDenylist).toEqual([".git/**", ".t2pr.json", "AGENTS.md", "CONTRIBUTING.md", "infra/**"]);
   });
 
   it("picks a named agent, and lists the choices for an unknown one", async () => {

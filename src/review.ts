@@ -3,7 +3,7 @@ import { copyFile, mkdir, mkdtemp, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { ticketMessage } from "./context.js";
-import { dependencyChanges, isTestFile, splitDiff, testTampering } from "./evidence.js";
+import { addedSecrets, dependencyChanges, isTestFile, splitDiff, testTampering } from "./evidence.js";
 import { git, run } from "./exec.js";
 import { assertWritable, diffLineCount, GuardrailError, resolveCommand, truncate } from "./guardrails.js";
 import type { RepoHandle } from "./tools/index.js";
@@ -60,6 +60,12 @@ export async function runGates(repos: RepoHandle[]): Promise<GateResult[]> {
       detail: tampering.length
         ? `tests were weakened: ${tampering.join("; ")}. Restore them and fix the code instead.`
         : "no tests deleted, skipped or stripped of assertions",
+    });
+    const secrets = addedSecrets(fileDiffs);
+    results.push({
+      name: `${p}no_secrets`,
+      passed: secrets.length === 0,
+      detail: secrets.length ? `credentials added: ${secrets.join(", ")}` : "no known credential formats in added lines",
     });
     const manifests = dependencyChanges(fileDiffs);
     if (manifests.length) {

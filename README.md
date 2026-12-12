@@ -42,6 +42,8 @@ The server listens on 127.0.0.1 only. Every API call needs the token in the prin
 | Model runs a dangerous command | It can only pick a command by name from `.t2pr.json`. Raw shell text is rejected, and commands run without a shell. |
 | Model edits CI, secrets or lockfiles | Writes matching the denylist are refused, and the gate checks the final diff again. |
 | Model writes outside the repo | Every path is resolved inside the worktree, including through symlinks. `.git` is off limits. |
+| Model rewrites its own rules | `.t2pr.json`, `AGENTS.md` and the other standards files are always protected, whatever the repo's config says. |
+| A credential ends up in the code | A gate refuses added lines that match known key formats, and names the file without repeating the value. |
 | Repo commands read your keys | Child processes get a minimal environment. API keys and GitHub tokens are never passed to repo commands. |
 | Model says the tests pass when they don't | The harness re-runs the checks itself. The model's word doesn't count. |
 | Reviewer returns something unreadable | Treated as "request changes". The review fails closed. |
@@ -217,6 +219,8 @@ Put `.t2pr.json` in the target repo:
   "maxFixAttempts": 2
 }
 ```
+
+`writeDenylist` adds to the default protected paths. Set `replaceDefaultDenylist` if tickets must edit something the defaults protect, such as the lockfile.
 
 `setup` runs once in each new worktree. A worktree has no installed dependencies, so most repos need it.
 

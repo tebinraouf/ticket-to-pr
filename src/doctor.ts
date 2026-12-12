@@ -137,14 +137,14 @@ export async function doctor(repoRoot: string): Promise<Finding[]> {
     `Add ${config.standardsFiles[0] ?? "AGENTS.md"} describing how your team writes and tests code, or list existing files in "standardsFiles".`,
   );
 
-  // A repo config replaces the default denylist wholesale, so the essentials can vanish silently.
+  // With replaceDefaultDenylist, the repo's list is all there is besides the built-in protections.
   const denied = (path: string) => config.writeDenylist.some((glob) => globToRegExp(glob).test(path));
   const uncovered = [".git/config", ".env"].filter((path) => !denied(path));
   add(
     "write denylist",
     uncovered.length === 0,
     uncovered.length ? `writeDenylist does not protect ${uncovered.join(" or ")}` : "covers .git/** and .env",
-    'Add ".git/**" and "**/.env" to "writeDenylist" in .t2pr.json; setting the list replaces the defaults entirely.',
+    'Add "**/.env" to "writeDenylist" in .t2pr.json, or remove "replaceDefaultDenylist".',
   );
 
   return findings;
