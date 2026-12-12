@@ -87,6 +87,20 @@ The `external` engine drives a coding agent CLI that is already installed and si
 - `command` is an argv list and runs without a shell. With `promptVia: "arg"`, `{prompt}` is replaced by the prompt. The default is `stdin`.
 - `env` lists any variable names the CLI needs passed through. Nothing else from your environment is.
 - `externalReviewer` defaults to `externalAgent`. It runs in an empty temporary folder with the review prompt and must print the JSON verdict.
+- `json` is for a CLI that can print one JSON object with its answer and token usage. Without it, the output is read as plain text and no tokens are counted.
+
+```json
+{
+  "command": ["some-agent", "--output-format", "json"],
+  "json": {
+    "text": "result",
+    "inputTokens": ["usage.input_tokens", "usage.cache_read_input_tokens"],
+    "outputTokens": ["usage.output_tokens"]
+  }
+}
+```
+
+Each value is a dot-separated path into that object. `text` is required and holds the answer: the summary or question from the agent, the verdict from the reviewer. The run fails if the output is not JSON or has no text there. Several token paths are added together, and a missing or non-numeric field counts as zero. The tokens count toward `t2pr stats` and the token limits, but only once the CLI exits, so a single call can overshoot a limit before the run stops.
 
 The agent runs in the run folder, which holds one subfolder per repository. It gets the ticket, the rules, each repo's required checks, and on later attempts the feedback from the gates and reviewer. It should print a final `SUMMARY:` line for the PR description.
 
@@ -125,7 +139,7 @@ A dry run stays local when continued.
 
 - `agents` names more CLIs. Use one with `--engine first`, or compare them with `npm run eval -- --engine first,second`.
 - `policy` applies to every repo, and a repo's `.t2pr.json` can't loosen it.
-- `prices` is dollars per million tokens, keyed by the engine name that `t2pr stats` prints. Agent CLIs don't report tokens, so they get no cost.
+- `prices` is dollars per million tokens, keyed by the engine name that `t2pr stats` prints. An agent CLI gets a cost only if its [`json` setting](#running-without-an-api-key) says where to find token counts.
 
 ## Running unattended
 

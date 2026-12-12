@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 import { runTicket } from "../src/agent.js";
 import { extractSummary, ExternalAgentEngine } from "../src/engines/external.js";
 import { git } from "../src/exec.js";
-import { commandFor, ExternalCliProvider } from "../src/llm/external.js";
+import { commandFor, ExternalCliProvider, readOutput } from "../src/llm/external.js";
 import { ScriptedProvider, textReply, toolCall } from "../src/llm/scripted.js";
 import { parseVerdict } from "../src/review.js";
 import type { Ticket } from "../src/types.js";
@@ -203,6 +203,87 @@ describe("external agent engine", () => {
     expect(env.T2PR_TEST_SECRET).toBeUndefined();
     expect(env.CI).toBe("1");
     delete process.env.T2PR_TEST_SECRET;
+  });
+});
+
+describe("external commands that print JSON", () => {
+  const json = { text: "result", inputTokens: ["usage.in", "usage.cached"], outputTokens: ["usage.out"] };
+  const usage = { in: 100, cached: 20, out: 7 };
+  const print = (stdout: string) => `process.stdout.write(${JSON.stringify(stdout)});`;
+  /** Lets the fake agent make its edits, then prints `stdout` instead of its output. */
+  const agentPrinting = (stdout: string) => {
+    const edit = `require("node:child_process").execFileSync(process.execPath, [${JSON.stringify(FAKE_AGENT)}], { input: "" });`;
+    return new ExternalAgentEngine({ command: [NODE, "-e", edit + print(stdout)], json });
+  };
+  const reviewerPrinting = (stdout: string) => new ExternalCliProvider({ command: [NODE, "-e", print(stdout)], json });
+  const approve = () => reviewerPrinting(JSON.stringify({ result: '{"verdict":"approve","issues":[]}', usage }));
+
+  it("reads the summary and verdict from the text, and counts tokens from both", async () => {
+    const { repo } = await makeFixtureRepo();
+    const engine = agentPrinting(JSON.stringify({ result: "Done.\nSUMMARY: fixed it", usage }));
+    const { state } = await runTicket({ repoRoot: repo, ticket, engine, reviewer: approve(), dryRun: true });
+    expect(state.error).toBeUndefined();
+    expect(state.status).toBe("ready");
+    expect(state.summary).toBe("fixed it");
+    expect(state.review?.verdict).toBe("approve");
+    expect(state.usage).toEqual({ inputTokens: 240, outputTokens: 14 });
+  });
+
+  it("reads a question from the text", async () => {
+    const { repo } = await makeFixtureRepo();
+    const engine = agentPrinting(JSON.stringify({ result: "Hm.\nQUESTION: round up?", usage }));
+    const { state } = await runTicket({ repoRoot: repo, ticket, engine, reviewer: approve(), dryRun: true });
+    expect(state.status).toBe("needs_input");
+    expect(state.question).toBe("round up?");
+    expect(state.usage).toEqual({ inputTokens: 120, outputTokens: 7 });
+  });
+
+  it.each([
+    { who: "engine", maxTotalTokens: 100, used: 127 },
+    { who: "reviewer", maxTotalTokens: 200, used: 254 },
+  ])("stops the run when the $who goes over the token budget", async ({ maxTotalTokens, used }) => {
+    const { repo } = await makeFixtureRepo();
+    const engine = agentPrinting(JSON.stringify({ result: "SUMMARY: fixed it", usage }));
+    const { state } = await runTicket({ repoRoot: repo, ticket, engine, reviewer: approve(), dryRun: true, config: { maxTotalTokens } });
+    expect(state.status).toBe("failed");
+    expect(state.error).toBe(`budget: token budget of ${maxTotalTokens} exhausted (${used} used)`);
+    expect(state.usage.inputTokens + state.usage.outputTokens).toBe(used);
+  });
+
+  it("fails the run and names the setting when the agent does not print JSON", async () => {
+    const { repo } = await makeFixtureRepo();
+    const engine = agentPrinting("SUMMARY: plain text");
+    const { state } = await runTicket({ repoRoot: repo, ticket, engine, reviewer: approve(), dryRun: true });
+    expect(state.status).toBe("failed");
+    expect(state.error).toContain('"json" setting');
+  });
+
+  it("fails the run and names the setting when the reviewer has no text at the path", async () => {
+    const { repo } = await makeFixtureRepo();
+    const engine = agentPrinting(JSON.stringify({ result: "SUMMARY: fixed it" }));
+    const reviewer = reviewerPrinting('{"verdict":"approve","issues":[]}');
+    const { state } = await runTicket({ repoRoot: repo, ticket, engine, reviewer, dryRun: true });
+    expect(state.status).toBe("failed");
+    expect(state.error).toContain('"json.text"');
+  });
+
+  it("rejects output without text at the path", () => {
+    for (const out of ["null", "[]", "{}", '{"result":5}', '{"result":" "}']) {
+      expect(() => readOutput({ command: ["agent"], json }, out)).toThrow(/json\.text/);
+    }
+    expect(() => readOutput({ command: ["agent"], json }, "")).toThrow(/"json" setting/);
+  });
+
+  it("counts missing, non-numeric and negative token fields as zero", () => {
+    const read = (u: unknown) => readOutput({ command: ["agent"], json }, JSON.stringify({ result: "ok", usage: u })).usage;
+    expect(read(undefined)).toEqual({ inputTokens: 0, outputTokens: 0 });
+    expect(read({ in: "100", cached: 5, out: null })).toEqual({ inputTokens: 5, outputTokens: 0 });
+    expect(read({ in: -100, cached: 5, out: 1 })).toEqual({ inputTokens: 5, outputTokens: 1 });
+  });
+
+  it("leaves the output alone without the setting", () => {
+    const out = JSON.stringify({ result: "ok", usage });
+    expect(readOutput({ command: ["agent"] }, out)).toEqual({ text: out, usage: { inputTokens: 0, outputTokens: 0 } });
   });
 });
 

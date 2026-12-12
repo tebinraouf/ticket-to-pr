@@ -2,7 +2,7 @@ import { basename } from "node:path";
 import type { ExternalCommand } from "../config.js";
 import { buildExternalPrompt } from "../context.js";
 import { git, passEnv, run, safeEnv } from "../exec.js";
-import { commandFor } from "../llm/external.js";
+import { commandFor, readOutput } from "../llm/external.js";
 import type { Engine, EngineContext } from "./types.js";
 
 /**
@@ -52,6 +52,10 @@ export class ExternalAgentEngine implements Engine {
       );
     }
 
+    const { text, usage } = readOutput(this.cmd, res.stdout);
+    budget.record(usage);
+    state.usage = budget.usage;
+
     // The agent was told to stay on its branch. Check rather than trust.
     for (const { ws } of repos) {
       const head = (await git(["rev-parse", "--abbrev-ref", "HEAD"], ws.root)).trim();
@@ -61,7 +65,7 @@ export class ExternalAgentEngine implements Engine {
       }
     }
 
-    return { summary: extractSummary(res.stdout), question: extractQuestion(res.stdout) };
+    return { summary: extractSummary(text), question: extractQuestion(text) };
   }
 }
 

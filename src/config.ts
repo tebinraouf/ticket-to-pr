@@ -110,6 +110,11 @@ export interface ExternalCommand {
   env?: string[];
   /** Seconds before the command is stopped. Default 1800. */
   timeoutSec?: number;
+  /**
+   * For a command that prints one JSON object: dot-separated paths to the
+   * answer and the token counts. Several token paths are added together.
+   */
+  json?: { text: string; inputTokens?: string[]; outputTokens?: string[] };
 }
 
 /** Per-developer settings in `$T2PR_HOME/config.json`. */
