@@ -215,24 +215,46 @@ export async function reviewDiff(
 
 export function parseVerdict(text: string): ReviewVerdict {
   // Agent CLIs often print extra lines; take the last JSON object that parses.
-  const candidates = text.match(/\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\}/g) ?? [];
+  const candidates = jsonObjects(text);
   const str = (v: unknown) => (typeof v === "string" ? v : "");
-  for (const raw of candidates.reverse()) {
-    try {
-      const parsed = JSON.parse(raw) as Partial<ReviewVerdict>;
-      if (parsed.verdict === "approve" || parsed.verdict === "request_changes") {
-        const issues = Array.isArray(parsed.issues) ? parsed.issues.map(String) : [];
-        const criteria = Array.isArray(parsed.criteria)
-          ? parsed.criteria.map((c) => ({ criterion: str(c?.criterion), met: c?.met === true, evidence: str(c?.evidence) }))
-          : undefined;
-        // An approval that admits a criterion is unmet is not an approval.
-        const unmet = (criteria ?? []).filter((c) => !c.met).map((c) => `acceptance criterion not met: ${c.criterion}`);
-        if (unmet.length) return { verdict: "request_changes", issues: [...issues, ...unmet], criteria };
-        return { verdict: parsed.verdict, issues, ...(criteria ? { criteria } : {}) };
-      }
-    } catch {
-      // try the next candidate
+  for (const parsed of candidates.reverse() as Partial<ReviewVerdict>[]) {
+    if (parsed.verdict === "approve" || parsed.verdict === "request_changes") {
+      const issues = Array.isArray(parsed.issues) ? parsed.issues.map(String) : [];
+      const criteria = Array.isArray(parsed.criteria)
+        ? parsed.criteria.map((c) => ({ criterion: str(c?.criterion), met: c?.met === true, evidence: str(c?.evidence) }))
+        : undefined;
+      // An approval that admits a criterion is unmet is not an approval.
+      const unmet = (criteria ?? []).filter((c) => !c.met).map((c) => `acceptance criterion not met: ${c.criterion}`);
+      if (unmet.length) return { verdict: "request_changes", issues: [...issues, ...unmet], criteria };
+      return { verdict: parsed.verdict, issues, ...(criteria ? { criteria } : {}) };
     }
   }
   return { verdict: "request_changes", issues: ["reviewer output could not be parsed; failing closed"] };
+}
+
+/**
+ * Every outermost JSON object in the text, in order. Braces inside strings
+ * don't count, because reviewers quote code. Objects inside another one are
+ * never returned on their own, so a quoted verdict cannot pass for the real one.
+ */
+function jsonObjects(text: string): object[] {
+  const found: object[] = [];
+  for (let start = text.indexOf("{"); start !== -1; start = text.indexOf("{", start)) {
+    let depth = 0;
+    let end = start;
+    for (const token of text.slice(start).matchAll(/"(?:[^"\\]|\\.)*"|[{}]/g)) {
+      if (token[0] === "{") depth += 1;
+      else if (token[0] === "}") depth -= 1;
+      end = start + token.index + token[0].length;
+      if (depth === 0) break;
+    }
+    try {
+      if (depth !== 0) throw new Error("unbalanced");
+      found.push(JSON.parse(text.slice(start, end)) as object);
+      start = end;
+    } catch {
+      start += 1;
+    }
+  }
+  return found;
 }
