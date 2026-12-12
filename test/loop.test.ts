@@ -8,7 +8,10 @@ import { git } from "../src/exec.js";
 import { ScriptedProvider, textReply } from "../src/llm/scripted.js";
 import { formatLoop, inHours, loadLoop, resumeLoop, tick, trialLeft, TRIAL_PRS, type LoopRun, type LoopState } from "../src/loop.js";
 import { MAX_AUTO_MERGE_LINES, reasonsToWait } from "../src/merge.js";
-import type { RunState } from "../src/state.js";
+import { saveOutcomes } from "../src/outcomes.js";
+import { saveState, type RunState } from "../src/state.js";
+import { Tracer } from "../src/trace.js";
+import type { GateResult } from "../src/types.js";
 
 /** A stand-in GitHub: issues and checks live in db.json, branches and merges in a real bare repo. */
 const FAKE_GH = `#!/usr/bin/env node
@@ -26,7 +29,12 @@ if (cmd === "issue edit") {
   issue.labels = issue.labels.filter((l) => !off.includes(l.name));
   if (a.includes("--add-label")) issue.labels.push({ name: opt("--add-label") });
 } else if (cmd === "issue comment") db.comments.push(opt("--body"));
-else if (cmd === "issue close") issue.state = "closed";
+else if (cmd === "issue create") {
+  if (db.refuseIssue) { console.error("no network"); process.exit(1); }
+  const number = db.issues.length + 1, url = "https://github.com/acme/ledger/issues/" + number;
+  db.issues.push({ number, title: opt("--title"), body: opt("--body"), html_url: url, created_at: new Date().toISOString(), author_association: "OWNER", state: "open", labels: [{ name: opt("--label") }] });
+  out(url);
+} else if (cmd === "issue close") issue.state = "closed";
 else if (cmd === "issue view") out({ comments: issue.replies || [] });
 else if (cmd === "pr create") {
   const url = "https://github.com/acme/ledger/pull/" + (100 + db.prs.length);
@@ -47,7 +55,10 @@ else if (cmd === "pr merge") {
   Object.assign(pr, { state: "MERGED", mergedAt: db.now, mergeSha: inClone("rev-parse", "HEAD") });
 } else if (a[0] === "api") {
   const url = a.find((x) => x.startsWith("repos")), sha = url.match(/commits\\/([^/]+)/)?.[1];
-  if (url.includes("/issues?")) out(db.issues.filter((i) => i.state === "open" && i.labels.some((l) => l.name === "agent")));
+  if (url.includes("/issues?")) {
+    const q = new URLSearchParams(url.split("?")[1]);
+    out(db.issues.filter((i) => (q.get("state") === "all" || i.state === q.get("state")) && i.labels.some((l) => l.name === q.get("labels"))));
+  }
   else if (url.includes("/check-runs")) {
     const c = sha === git("rev-parse", "main") ? db.mainCi : db.prCi;
     out({ total_count: c ? 1 : 0, check_runs: c ? [{ status: c === "pending" ? "in_progress" : "completed", conclusion: c === "pending" ? null : c }] : [] });
@@ -82,7 +93,7 @@ describe("the loop", () => {
   let skew: number;
   let edit: (root: string, ctx: EngineContext) => Promise<{ question?: string } | void>;
   const oldPath = process.env.PATH;
-  type Db = { issues: ReturnType<typeof issue>[]; prs: { url: string; head: string; state: string; title: string; reviews: object[]; mergeSha?: string; mergedAt?: string }[]; comments: string[]; log: string[]; mainCi: string; prCi: string; refuseMerge?: boolean };
+  type Db = { issues: ReturnType<typeof issue>[]; prs: { url: string; head: string; state: string; title: string; reviews: object[]; mergeSha?: string; mergedAt?: string }[]; comments: string[]; log: string[]; mainCi: string; prCi: string; refuseMerge?: boolean; refuseIssue?: boolean };
   const db = async () => JSON.parse(await readFile(join(bin, "db.json"), "utf8")) as Db;
   const update = async (change: (d: Db) => void) => {
     const d = await db();
@@ -325,6 +336,134 @@ describe("the loop", () => {
     edit = async () => expect.fail("the work was already done");
     await step();
     expect(await stages()).toEqual(["review"]);
+  });
+
+  describe("suggestions when the queue is empty", () => {
+    const gate = (name: string, passed: boolean, advisory?: boolean): GateResult => ({ name, passed, advisory, detail: "secret path /Users/someone" });
+    const past = (id: string, gates: GateResult[]) =>
+      saveState({
+        version: 2,
+        runId: id,
+        ticket: { id, title: "t", body: "" },
+        engine: "e",
+        repos: [{ name: "ledger", repoRoot: repo, worktreeDir: "/w", branch: "b", baseBranch: "main" }],
+        status: "pr_opened",
+        messages: [],
+        steps: 1,
+        usage: { inputTokens: 0, outputTokens: 0 },
+        fixAttempts: 0,
+        gates,
+        createdAt: "2026-01-01T00:00:00Z",
+        updatedAt: "",
+      });
+    const pastRuns = async (names: string[], runs: number, failures: number) => {
+      for (let i = 0; i < runs; i++) await past(`past-${i}`, names.map((n) => gate(n, i >= failures)));
+    };
+    const outcome = (i: number, state: "open" | "merged" | "closed", humanCommits: number) =>
+      saveOutcomes(`past-${i}`, [{ repo: "ledger", prUrl: `https://github.com/acme/ledger/pull/${i}`, state, humanCommits, additions: 1, deletions: 0, checkedAt: "" }]);
+    const ideas = async () => (await db()).issues.filter((i) => i.labels.some((l) => l.name === "agent-idea"));
+    const idle = "no open issues labelled agent";
+    const DAY = 24 * 60 * 60_000;
+
+    beforeEach(() => update((d) => void (d.issues = [])));
+
+    it("opens an issue with its evidence, once, and never works on it", async () => {
+      await pastRuns(["check:test"], 5, 4);
+      edit = async () => expect.fail("nobody queued this");
+      expect((await step()).note).toContain("suggested https");
+      expect((await step()).note).toBe(idle);
+      const [idea, ...rest] = await ideas();
+      expect(rest).toEqual([]);
+      expect(idea!.labels).toEqual([label("agent-idea")]);
+      expect(idea!.body).toContain("`check:test` failed at least once in 4 of the 5 runs");
+      expect(idea!.body).not.toContain("/Users/someone");
+
+      // Not again later, with other numbers, after it was closed.
+      await update((d) => void (d.issues[0]!.state = "closed"));
+      await pastRuns(["check:test"], 7, 6);
+      skew += 30 * DAY;
+      expect((await step()).note).toBe(idle);
+      // Nor when only GitHub remembers it.
+      await saveLoop({ failuresInARow: 0, runs: {} });
+      expect((await step()).note).toBe(idle);
+      expect(await ideas()).toHaveLength(1);
+    });
+
+    it("opens at most three in any seven days", async () => {
+      await pastRuns(["a", "b", "c", "d"], 5, 4);
+      for (let i = 0; i < 3; i++) {
+        expect((await step()).did).toBe("worked"); // every step reads the saved file, as after a restart
+        skew += DAY;
+      }
+      expect((await step()).note).toBe(idle);
+      skew += 3.9 * DAY;
+      expect((await step()).note).toBe(idle);
+      expect(await ideas()).toHaveLength(3);
+      skew += 0.2 * DAY; // the first one is now over seven days old
+      expect((await step()).did).toBe("worked");
+      expect(await ideas()).toHaveLength(4);
+    });
+
+    it.each([
+      ["too few runs", 4, 4],
+      ["too few failures", 5, 2],
+      ["too small a share", 10, 3],
+    ])("opens nothing on %s", async (_, runs, failures) => {
+      await pastRuns(["check:test"], runs, failures);
+      expect((await step()).note).toBe(idle);
+      expect(await ideas()).toEqual([]);
+    });
+
+    it("suggests nothing while a ticket is queued", async () => {
+      await pastRuns(["check:test"], 5, 5);
+      await update((d) => void d.issues.push(issue(1)));
+      expect((await step()).note).toContain("ledger-1: https");
+      expect(await ideas()).toEqual([]);
+    });
+
+    it("tries again after GitHub failed, without a second record", async () => {
+      await pastRuns(["check:test"], 5, 4);
+      await update((d) => void (d.refuseIssue = true));
+      await expect(step()).rejects.toThrow("no network");
+      expect((await loadLoop()).suggestions).toMatchObject([{ key: "gate:check:test" }]);
+      await update((d) => void (d.refuseIssue = false));
+      expect((await step()).did).toBe("worked");
+      expect((await loadLoop()).suggestions).toHaveLength(1);
+    });
+
+    it("builds a suggestion once a person adds the agent label", async () => {
+      await pastRuns(["check:test"], 5, 4);
+      await step();
+      await update((d) => void d.issues[0]!.labels.push(label("agent")));
+      expect((await step()).note).toContain("ledger-1: https");
+      expect(await labels(1)).toEqual(["agent-idea", "agent-review"]);
+    });
+
+    it("counts failures that a fix attempt cleared", async () => {
+      await pastRuns(["check:test"], 5, 0);
+      for (let i = 0; i < 3; i++) await new Tracer(`past-${i}`).emit({ type: "gate", ...gate("check:test", false) });
+      await step();
+      expect((await ideas())[0]!.body).toContain("in 3 of the 5 runs");
+    });
+
+    it("suggests from advisory gates people overruled and PRs they edited", async () => {
+      for (let i = 0; i < 6; i++) {
+        await past(`past-${i}`, [gate("dependencies", false, true)]);
+        await outcome(i, i < 4 ? "merged" : i === 4 ? "closed" : "open", 1);
+      }
+      await step();
+      await step();
+      const [idea, ...rest] = await ideas();
+      expect(rest).toEqual([]); // four merged PRs are too few to say anything about edits
+      expect(idea!.body).toContain("`dependencies` warned on 5 PRs that have been decided, and 4 of them were merged anyway");
+
+      await outcome(5, "merged", 0);
+      await step();
+      const { body } = (await ideas())[1]!;
+      expect(body).toContain("4 of 5 merged PRs had commits from people");
+      expect(body).toContain("/pull/0");
+      expect(body).not.toContain("/pull/5");
+    });
   });
 
   it("refuses to start from a damaged state file", async () => {

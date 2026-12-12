@@ -8,7 +8,7 @@ export type TraceEvent =
   | { type: "tool_call"; step: number; tool: string; input: unknown; ok: boolean; ms: number; output: string }
   | { type: "external_agent"; step: number; command: string; code: number; timedOut: boolean; ms: number; output: string }
   | { type: "guardrail"; step: number; rule: string; detail: string }
-  | { type: "gate"; name: string; passed: boolean; detail: string }
+  | { type: "gate"; name: string; passed: boolean; detail: string; advisory?: boolean }
   | { type: "review"; verdict: string; issues: string[] }
   | { type: "fix_attempt"; attempt: number; reasons: string[] }
   | { type: "commit"; repo: string; sha: string; files: string[] }

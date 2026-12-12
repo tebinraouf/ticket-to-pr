@@ -171,6 +171,8 @@ Each step does the most urgent thing first:
 3. **Questions.** The agent's question is posted on the issue, and your reply there brings the ticket back.
 4. **New tickets**, only within `hours`, while fewer than three PRs are waiting for you and the `policy` limits allow it.
 
+When no open issue is labelled `agent`, the loop can open one labelled `agent-idea` that suggests an improvement and states the evidence: a gate that fails in many runs, an advisory gate people overrule, or PRs people edit before merging. It needs at least five cases, three of them bad, before it says anything. It opens at most three suggestions in any seven days and never repeats one. It works on a suggestion only after you add the `agent` label. The last two kinds rely on what [`t2pr outcomes`](#outcomes) saved, so run that now and then.
+
 It pauses when two tickets in a row fail, when CI on the base branch is red, or when a merge breaks CI or the deploy check. If the loop made that merge, it also opens a draft PR that reverts it. `t2pr loop status` shows why it paused, and `t2pr loop resume` lets it go on.
 
 ### Merging without you
@@ -297,6 +299,7 @@ The unit tests use a scripted model and a fake agent CLI, so they run offline an
 src/
   agent.ts       the run: repos, engine, gates, review, fix attempts, commits, PRs
   loop.ts        issues to merged changes, one at a time; merge.ts decides what may merge
+  suggest.ts     improvements the loop suggests, from saved runs and outcomes
   engines/       tool loop on a model API, or an outside agent CLI
   tools/         tools the model can call
   guardrails.ts  budgets, path denylist, command allow list
