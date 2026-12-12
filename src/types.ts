@@ -56,6 +56,7 @@ export type RunStatus =
   | "gates_failed"
   | "ready"
   | "pr_opened"
+  | "needs_input"
   | "failed";
 
 export interface GateResult {

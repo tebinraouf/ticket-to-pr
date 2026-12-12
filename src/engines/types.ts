@@ -27,6 +27,7 @@ export interface Engine {
   /**
    * Makes changes in the worktrees until the engine believes the ticket is
    * done. `feedback` lists problems from the last gates or review, if any.
+   * Returns a `question` instead of finishing when only a person can decide.
    */
-  implement(ctx: EngineContext, feedback?: string[]): Promise<{ summary: string }>;
+  implement(ctx: EngineContext, feedback?: string[]): Promise<{ summary: string; question?: string }>;
 }

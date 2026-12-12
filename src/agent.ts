@@ -4,7 +4,8 @@ import { basename, join } from "node:path";
 import { loadConfig, type AgentConfig } from "./config.js";
 import { ToolLoopEngine } from "./engines/tool-loop.js";
 import type { Engine, EngineContext } from "./engines/types.js";
-import { git } from "./exec.js";
+import { git, run } from "./exec.js";
+import { commentOn } from "./followup.js";
 import { openDraftPr, prBody, prTitle, updatePrBody } from "./github.js";
 import { readingOrder, splitDiff } from "./evidence.js";
 import { Budget, BudgetExceededError } from "./guardrails.js";
@@ -40,6 +41,11 @@ export interface RunOptions {
   dryRun?: boolean;
   /** Discard any previous run for this ticket and start over. */
   fresh?: boolean;
+  /**
+   * Continue a finished run. The feedback goes to the agent; an
+   * empty list re-checks the worktrees as they are, for work a person did.
+   */
+  followUp?: { feedback: string[]; /** When the feedback was collected. */ at: string };
   /** Print progress to stderr. */
   verbose?: boolean;
 }
@@ -76,7 +82,10 @@ export async function runTicket(opts: RunOptions): Promise<RunResult> {
   if (opts.fresh) await discardRun(runId, inputs, branch);
 
   const existing = await loadState(runId);
-  if (existing && ["ready", "pr_opened", "gates_failed"].includes(existing.status)) {
+  const finished = existing && ["ready", "pr_opened", "gates_failed", "needs_input"].includes(existing.status);
+  if (opts.followUp && !existing) throw new Error(`no run named ${runId} to continue`);
+  if (existing && opts.followUp) startFollowUp(existing, opts.followUp.feedback, opts.followUp.at);
+  else if (finished) {
     await writeHandoff(existing); // runs finished by an older version have none
     return { state: existing, tracePath: tracer.path, alreadyDone: true };
   }
@@ -104,18 +113,40 @@ export async function runTicket(opts: RunOptions): Promise<RunResult> {
   };
   state.status = "running";
   state.engine = engine.name;
+  state.dryRun = Boolean(opts.dryRun);
   delete state.error;
+  delete state.question;
 
-  const budget = new Budget(runConfig.maxSteps, runConfig.maxTotalTokens, state.steps, state.usage);
+  const used = state.budgetBase ?? { steps: 0, tokens: 0 };
+  const budget = new Budget(runConfig.maxSteps + used.steps, runConfig.maxTotalTokens + used.tokens, state.steps, state.usage);
   const save = () => saveState(state);
 
   try {
     const repos: RepoHandle[] = [];
     for (const r of state.repos) {
-      const ws = await Workspace.open(r);
+      let ws = await Workspace.open(r);
+      if (state.syncPending && r.commitSha) {
+        r.pushedSha ??= r.prUrl ? r.commitSha : undefined;
+        r.parentSha = r.commitSha;
+        if (r.prUrl) {
+          const { head, baseSha } = await ws.pull(r.baseBranch);
+          r.parentSha = head;
+          r.baseSha = baseSha;
+          ws = await Workspace.open(r);
+        }
+      }
       r.baseSha ??= ws.baseSha; // pinned on first open so a resumed run diffs against the same commit
-      repos.push({ ws, config: configs.get(r.name) ?? loadConfig(r.repoRoot, opts.config) });
+      const config = configs.get(r.name) ?? loadConfig(r.repoRoot, opts.config);
+      if (config.setup && !r.setupDone) {
+        const res = await run(config.setup, { cwd: ws.root, timeoutSec: config.commandTimeoutSec });
+        if (res.code !== 0) {
+          throw new Error(`setup \`${config.setup.join(" ")}\` failed in ${r.name}: ${(res.stderr || res.stdout).trim().slice(-1_000)}`);
+        }
+        r.setupDone = true;
+      }
+      repos.push({ ws, config });
     }
+    delete state.syncPending;
     await save();
     await tracer.emit({
       type: "run_started",
@@ -129,7 +160,22 @@ export async function runTicket(opts: RunOptions): Promise<RunResult> {
 
     for (;;) {
       if (!state.awaitingEvaluation) {
-        const { summary } = await engine.implement(ctx, state.pendingFeedback);
+        const { summary, question } = await engine.implement(ctx, state.pendingFeedback);
+        if (question) {
+          state.status = "needs_input";
+          state.question = question;
+          delete state.pendingFeedback;
+          await save();
+          await finishTrace(tracer, state, budget);
+          await writeHandoff(state);
+          if (state.ticket.url && !opts.dryRun) {
+            // The question is already saved and printed, so a failed comment is not fatal.
+            await commentOn("issue", state.ticket.url, `The agent needs an answer before it can continue:\n\n${question}`, state.repos[0]!.repoRoot).catch(
+              (err: unknown) => console.error(`question not posted: ${errorMessage(err)}`),
+            );
+          }
+          return { state, tracePath: tracer.path, alreadyDone: false };
+        }
         state.summary = summary;
         state.awaitingEvaluation = true;
         delete state.pendingFeedback;
@@ -156,14 +202,20 @@ export async function runTicket(opts: RunOptions): Promise<RunResult> {
 
     // One commit per changed repo. On resume, existing commits are reused.
     for (const [i, r] of state.repos.entries()) {
-      if (r.commitSha) continue;
+      if (r.commitSha && !r.parentSha) continue;
       const ws = repos[i]!.ws;
       const files = await ws.changedFiles();
       if (files.length === 0) continue;
-      r.commitSha = await ws.commit(
+      const sha = await ws.commit(
         `${state.ticket.id}: ${state.ticket.title}\n\n${state.summary ?? ""}\n\nRun: ${state.runId}`,
+        r.parentSha,
       );
-      if (r.commitSha) await tracer.emit({ type: "commit", repo: r.name, sha: r.commitSha, files });
+      delete r.parentSha;
+      if (sha) {
+        r.commits = [...(r.commits ?? (r.commitSha ? [r.commitSha] : [])), sha];
+        r.commitSha = sha;
+        await tracer.emit({ type: "commit", repo: r.name, sha, files });
+      }
       await save();
     }
 
@@ -173,15 +225,21 @@ export async function runTicket(opts: RunOptions): Promise<RunResult> {
       const changed = state.repos.filter((r) => r.commitSha);
       // Written before anything is pushed, and read once so every PR body shows the same timeline.
       const events = await writeHandoff(state);
+      let opened = false;
       for (const r of changed) {
-        if (r.prUrl) continue;
+        if (r.prUrl && (r.pushedSha ?? r.commitSha) === r.commitSha) continue;
+        const update = Boolean(r.prUrl);
         const pr = await openDraftPr(r, prTitle(state), prBody(state, r, events));
         r.prUrl = pr.url;
+        r.pushedSha = r.commitSha;
+        opened ||= !update;
         await tracer.emit({ type: "pr", repo: r.name, url: pr.url, reused: pr.reused });
         await save();
+        // A comment, not a new description: people may have edited that.
+        if (update) await commentOn("pr", pr.url, `Pushed ${r.commitSha!.slice(0, 8)}: ${state.summary ?? "follow-up"}`, r.repoRoot);
       }
       // Each PR was opened before its siblings had URLs; now link them all.
-      if (changed.length > 1) {
+      if (opened && changed.length > 1) {
         for (const r of changed) await updatePrBody(r, prBody(state, r, events));
       }
       state.status = "pr_opened";
@@ -200,6 +258,19 @@ export async function runTicket(opts: RunOptions): Promise<RunResult> {
     await writeHandoff(state);
     return { state, tracePath: tracer.path, alreadyDone: false };
   }
+}
+
+/** Puts a finished run back to work, with its own budget and fix attempts. */
+function startFollowUp(state: RunState, feedback: string[], at: string): void {
+  state.feedbackAt = at;
+  // A follow-up that crashed keeps the feedback it had not handled yet.
+  const pending = [...(state.pendingFeedback ?? []), ...feedback];
+  if (feedback.length === 0 && ["failed", "running"].includes(state.status)) return; // plain resume
+  if (pending.length) state.pendingFeedback = pending;
+  state.awaitingEvaluation = pending.length === 0;
+  state.syncPending = true;
+  state.fixAttempts = 0;
+  state.budgetBase = { steps: state.steps, tokens: state.usage.inputTokens + state.usage.outputTokens };
 }
 
 /** Runs harness gates, then the independent review if the gates pass. */

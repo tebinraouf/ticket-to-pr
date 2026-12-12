@@ -107,16 +107,32 @@ export class Workspace {
   /**
    * Commits all changes as one commit on top of the base. Commits the agent
    * made on its own are folded in, so the branch always has exactly one
-   * reviewable commit. Returns undefined when there is nothing to commit.
+   * reviewable commit. A follow-up passes the PR's head as `parent`, so it
+   * adds a commit and never rewrites what people have already seen.
+   * Returns undefined when there is nothing to commit.
    */
-  async commit(message: string): Promise<string | undefined> {
+  async commit(message: string, parent = this.baseSha): Promise<string | undefined> {
     const head = (await git(["rev-parse", "HEAD"], this.root)).trim();
-    if (head !== this.baseSha) await git(["reset", "--soft", this.baseSha], this.root);
+    if (head !== parent) await git(["reset", "--soft", parent], this.root);
     await git(["add", "--all"], this.root);
     const staged = await git(["diff", "--cached", "--name-only"], this.root);
     if (!staged.trim()) return undefined;
     await git(["commit", "--no-verify", "-m", message], this.root);
     return (await git(["rev-parse", "HEAD"], this.root)).trim();
+  }
+
+  /**
+   * Brings in commits people pushed to the PR. Returns the new head and the
+   * commit to measure the change against, which moves if they merged the
+   * base branch in. Fast-forward only: a rewritten branch needs a person.
+   */
+  async pull(baseBranch: string): Promise<{ head: string; baseSha: string }> {
+    await git(["fetch", "origin", this.branch], this.root);
+    await git(["merge", "--ff-only", "FETCH_HEAD"], this.root);
+    const head = (await git(["rev-parse", "HEAD"], this.root)).trim();
+    await git(["fetch", "origin", baseBranch], this.root);
+    const baseSha = (await git(["merge-base", "HEAD", "FETCH_HEAD"], this.root)).trim();
+    return { head, baseSha };
   }
 
   static async remove(repoRoot: string, worktreeDir: string): Promise<void> {

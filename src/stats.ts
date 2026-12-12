@@ -2,6 +2,7 @@ import type { RunState } from "./state.js";
 
 export interface Stats {
   runs: number;
+  /** Still working, or waiting for a person to answer. */
   running: number;
   /** Finished runs that ended ready or pr_opened. */
   delivered: number;
@@ -27,7 +28,7 @@ const isDelivered = (s: RunState) => s.status === "ready" || s.status === "pr_op
  * attempt later cleared; read gate events from the traces if that is needed.
  */
 export function computeStats(states: RunState[]): Stats {
-  const finished = states.filter((s) => s.status !== "running");
+  const finished = states.filter((s) => s.status !== "running" && s.status !== "needs_input");
   const delivered = finished.filter(isDelivered);
   const tokens = (s: RunState) => s.usage.inputTokens + s.usage.outputTokens;
   const withTokens = finished.filter((s) => tokens(s) > 0);
@@ -71,7 +72,7 @@ const pct = (n: number, of: number) => (of ? `${Math.round((n / of) * 100)}%` : 
 export function formatStats(s: Stats): string {
   const finished = s.delivered + s.notDelivered;
   const lines = [
-    `runs:          ${s.runs}${s.running ? ` (${s.running} running)` : ""}`,
+    `runs:          ${s.runs}${s.running ? ` (${s.running} running or waiting)` : ""}`,
     `delivered:     ${s.delivered}/${finished} (${pct(s.delivered, finished)})`,
     `first pass:    ${s.firstPass}/${finished} (${pct(s.firstPass, finished)})`,
     `avg steps:     ${s.avgSteps}   avg fix attempts: ${s.avgFixAttempts}`,

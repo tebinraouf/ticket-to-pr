@@ -2,10 +2,11 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
-import { runTicket, type RepoInput } from "./agent.js";
+import { runTicket, type RepoInput, type RunResult } from "./agent.js";
 import { t2prHome } from "./config.js";
 import { doctor, formatDoctor } from "./doctor.js";
 import { pickEngine } from "./engine-select.js";
+import { fetchFeedback } from "./followup.js";
 import { loadIssueTicket } from "./github.js";
 import { fetchOutcomes, formatOutcomeStats, loadOutcomes, outcomeStats, saveOutcomes, type Outcome } from "./outcomes.js";
 import { startUi } from "./ui/server.js";
@@ -18,6 +19,7 @@ const HELP = `ticket-to-pr: turn a ticket into reviewed, tested draft pull reque
 Usage:
   t2pr run (--ticket <file.md|file.json> | --issue <number|url>) [--repo <path> | --repo name=path ...]
            [--engine api|external] [--model <id>] [--dry-run] [--fresh]
+  t2pr continue <run-id> [--message <text>] [--engine api|external]
   t2pr ui [--port 4317] [--read-only]
   t2pr doctor [--repo <path>]
   t2pr stats
@@ -33,6 +35,8 @@ Options:
               or an issue URL (needs the GitHub CLI signed in)
   --engine    api: call the model API with built-in tools (needs an API key)
               external: drive the agent CLI set in ${"$"}T2PR_HOME/config.json
+  --message   With continue: an answer or instruction for the agent. Review
+              comments, CI failures and issue replies are collected as well
   --model     Model id for the api engine (or T2PR_MODEL, or .t2pr.json)
   --dry-run   Commit on local branches, but do not push or open PRs
   --fresh     Discard any previous run for this ticket and start over
@@ -53,6 +57,7 @@ async function main(): Promise<number> {
       repo: { type: "string", multiple: true },
       ticket: { type: "string" },
       issue: { type: "string" },
+      message: { type: "string" },
       engine: { type: "string" },
       "dry-run": { type: "boolean", default: false },
       fresh: { type: "boolean", default: false },
@@ -124,6 +129,36 @@ async function main(): Promise<number> {
     return 0;
   }
 
+  if (command === "continue") {
+    if (!arg) throw new Error("continue needs a run id");
+    const state = await loadState(arg);
+    if (!state) throw new Error(`no run named ${arg}`);
+    const at = new Date().toISOString();
+    const feedback = await fetchFeedback(state, state.feedbackAt ?? state.updatedAt);
+    if (values.message) feedback.unshift(`from the person in charge: ${values.message}`);
+    if (feedback.length === 0 && state.status === "needs_input") {
+      throw new Error(`still waiting for an answer: ${state.question}\nPass it with --message, or reply on the issue`);
+    }
+    if (feedback.length === 0 && ["pr_opened", "ready"].includes(state.status)) {
+      console.error("Nothing new: no failing checks and no new comments from people with access to the repo.");
+      return 0;
+    }
+    const { engine, reviewer } = pickEngine(values.engine, values.model, state.repos[0]!.repoRoot);
+    return report(
+      await runTicket({
+        repos: state.repos.map((r) => ({ name: r.name, path: r.repoRoot })),
+        ticket: state.ticket,
+        engine,
+        reviewer,
+        config: values.model ? { model: values.model } : {},
+        // A run that never pushed stays local unless it already has a PR.
+        dryRun: state.dryRun ?? !state.repos.some((r) => r.prUrl),
+        followUp: { feedback, at },
+        verbose: !values.quiet,
+      }),
+    );
+  }
+
   if (command !== "run") throw new Error(`unknown command "${command}"\n\n${HELP}`);
   if (!values.ticket === !values.issue) throw new Error("give exactly one of --ticket or --issue");
 
@@ -135,7 +170,7 @@ async function main(): Promise<number> {
     console.error(`▶ ${ticket.id}: ${ticket.title}`);
     console.error(`  engine ${engine.name} · repos ${repos.map((r) => r.name ?? r.path).join(", ")}`);
   }
-  const { state, tracePath, alreadyDone } = await runTicket({
+  const result = await runTicket({
     repos,
     ticket,
     engine,
@@ -145,15 +180,19 @@ async function main(): Promise<number> {
     fresh: values.fresh,
     verbose: !values.quiet,
   });
+  return report(result);
+}
 
+function report({ state, tracePath, alreadyDone }: RunResult): number {
   const tokens = state.usage.inputTokens + state.usage.outputTokens;
   console.error("");
-  if (alreadyDone) console.error(`Run ${state.runId} already finished; use --fresh to redo it.`);
+  if (alreadyDone) console.error(`Run ${state.runId} already finished; use t2pr continue to carry on, or --fresh to redo it.`);
   console.error(`status:  ${state.status}`);
   for (const r of state.repos) {
     const what = r.prUrl ?? (r.commitSha ? `committed ${r.commitSha.slice(0, 8)}` : "no changes");
     console.error(`${r.name.padEnd(8)} ${r.branch}  ${what}`);
   }
+  if (state.question) console.error(`question: ${state.question}\n          answer with: t2pr continue ${state.runId} --message "..."`);
   if (state.error) console.error(`error:   ${state.error}`);
   console.error(`steps:   ${state.steps}   tokens: ${tokens ? tokens.toLocaleString("en-US") : "n/a"}   fix attempts: ${state.fixAttempts}`);
   console.error(`trace:   ${tracePath}`);

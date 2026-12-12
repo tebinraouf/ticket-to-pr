@@ -20,6 +20,11 @@ export interface AgentConfig {
    * command line, so it cannot run anything outside this list.
    */
   commands: Record<string, string[]>;
+  /**
+   * argv run once in each new worktree, e.g. ["npm", "ci"]. A fresh worktree
+   * has no installed dependencies, so most real repos need it.
+   */
+  setup?: string[];
   /** Command names that must pass before a PR is opened. */
   requiredChecks: string[];
   /** Globs the agent may never write to. */

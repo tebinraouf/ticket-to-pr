@@ -30,6 +30,7 @@ export function parseOutcome(repo: RepoState, ghJson: unknown, now: string): Out
   const j = (ghJson && typeof ghJson === "object" ? ghJson : {}) as Record<string, unknown>;
   const state = String(j.state).toLowerCase();
   const commits = Array.isArray(j.commits) ? j.commits : [];
+  const ours = new Set<unknown>([repo.commitSha, ...(repo.commits ?? [])]);
   const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : 0);
   return {
     repo: repo.name,
@@ -37,7 +38,7 @@ export function parseOutcome(repo: RepoState, ghJson: unknown, now: string): Out
     state: state === "merged" || state === "closed" ? state : "open",
     ...(typeof j.mergedAt === "string" && { mergedAt: j.mergedAt }),
     ...(typeof j.closedAt === "string" && { closedAt: j.closedAt }),
-    humanCommits: commits.filter((c) => (c as { oid?: unknown } | null)?.oid !== repo.commitSha).length,
+    humanCommits: commits.filter((c) => !ours.has((c as { oid?: unknown } | null)?.oid)).length,
     additions: num(j.additions),
     deletions: num(j.deletions),
     checkedAt: now,

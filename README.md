@@ -88,6 +88,17 @@ The agent runs in the run folder, which holds one subfolder per repository. It g
 
 An outside agent uses its own tools, so the per-call guardrails above do not apply while it works. The harness makes up for that after the fact: the gates still check protected paths, diff size and tests on the result, the branch must not have moved, commits the agent made on its own are squashed into one, and the reviewer still has to approve. Each invocation counts as one step. Choose the engine with `--engine api|external`. Without the flag, `config.json` decides, then an API key in the environment.
 
+## Continuing a run
+
+`t2pr continue <run-id>` picks a finished run up again, with a fresh budget:
+
+- **After the PR is open**, it collects failing CI checks (with their logs), review comments, and replies on the source issue, and hands them to the agent. The result is a new commit on top of the PR. Commits people pushed are pulled in first and never rewritten. Only comments from owners, members and collaborators count, so a stranger on a public repo can't steer the agent.
+- **When the agent asked a question** (status `needs_input`), answer with `--message "..."` or by replying on the issue.
+- **When the gates failed**, fix the worktree by hand and continue to have it re-checked, or give a hint with `--message`.
+- **To switch engines**, add `--engine`. The new engine starts from the existing worktree.
+
+A dry run stays local when continued.
+
 ## Crash recovery and idempotency
 
 State is saved after every model turn, before any tool runs. If the process dies, running the same ticket again picks up from the last checkpoint and the model is not asked to repeat decisions it already made. Tool calls are safe to run twice: `write_file` sets content, `edit_file` notices when its edit is already there, the commit is skipped if it exists, and the PR step reuses an open PR for the branch instead of creating a second one. A finished ticket is returned as-is unless you pass `--fresh`.
@@ -108,6 +119,12 @@ Every run, whatever its status, ends by writing `handoff.md` next to the trace: 
 ANTHROPIC_API_KEY=... T2PR_MODEL=<model-id> npm run eval -- --trials 3
 npm run eval -- --engine external --trials 3
 ```
+
+**Benchmark on your own history:** `npm run eval -- --repo ../my-service --commits 1a2b3c4,5d6e7f8`. Each commit becomes a case: its message is the ticket, its parent is the starting point, and the test files it changed are the hidden tests. The agent works in a one-commit copy of the parent, so the real fix is not in its git history.
+
+**Catch regressions:** save a run with `--save baseline.json`. After a model or CLI update, `--baseline baseline.json` shows the change per ticket and exits non-zero if the solve rate dropped.
+
+**Compare engines:** `--engine api,external` runs every case with each engine and prints one table.
 
 ## Stats
 
@@ -162,6 +179,7 @@ Put `.t2pr.json` in the target repo:
 ```json
 {
   "model": "<model-id>",
+  "setup": ["npm", "ci"],
   "commands": { "test": ["npm", "test"], "lint": ["npm", "run", "lint"] },
   "requiredChecks": ["test", "lint"],
   "maxDiffLines": 400,
@@ -169,6 +187,8 @@ Put `.t2pr.json` in the target repo:
   "maxFixAttempts": 2
 }
 ```
+
+`setup` runs once in each new worktree. A worktree has no installed dependencies, so most repos need it.
 
 See `src/config.ts` for every option and its default.
 

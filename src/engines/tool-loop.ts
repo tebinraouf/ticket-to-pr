@@ -18,7 +18,7 @@ export class ToolLoopEngine implements Engine {
     this.name = `tools:${provider.name}`;
   }
 
-  async implement(ctx: EngineContext, feedback?: string[]): Promise<{ summary: string }> {
+  async implement(ctx: EngineContext, feedback?: string[]): Promise<{ summary: string; question?: string }> {
     const { state, repos, config, budget, tracer } = ctx;
     const system = await buildSystemPrompt(repos);
 
@@ -26,7 +26,7 @@ export class ToolLoopEngine implements Engine {
       state.messages.push({ role: "user", content: [{ type: "text", text: ticketMessage(state.ticket) }] });
     }
     if (feedback?.length) {
-      const text = `The change is not ready yet. Fix these problems, re-run the checks, then call finish again:\n${feedback.map((p) => `- ${p}`).join("\n")}`;
+      const text = `There is more to do. Address these points, re-run the checks, then call finish again:\n${feedback.map((p) => `- ${p}`).join("\n")}`;
       const last = state.messages.at(-1)!;
       // Keep user and assistant turns alternating: attach to the pending user turn.
       if (last.role === "user") last.content.push({ type: "text", text });
@@ -84,6 +84,7 @@ export class ToolLoopEngine implements Engine {
 
       const results: Block[] = [];
       let summary: string | undefined;
+      let question: string | undefined;
       for (const use of uses) {
         const started = Date.now();
         const outcome = await executeTool(use.name, use.input, { repos });
@@ -100,10 +101,12 @@ export class ToolLoopEngine implements Engine {
           await tracer.emit({ type: "guardrail", step: state.steps, rule: outcome.guardrail, detail: outcome.output });
         }
         if (outcome.finished) summary = outcome.finished.summary;
+        if (outcome.question) question = outcome.question;
         results.push({ type: "tool_result", toolUseId: use.id, content: outcome.output, isError: outcome.isError });
       }
       state.messages.push({ role: "user", content: results });
       await ctx.save();
+      if (question !== undefined) return { summary: summary ?? "", question };
       if (summary !== undefined) return { summary };
     }
   }

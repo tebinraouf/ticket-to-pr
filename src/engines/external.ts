@@ -22,7 +22,7 @@ export class ExternalAgentEngine implements Engine {
     this.name = `external:${basename(cmd.command[0] ?? "?")}`;
   }
 
-  async implement(ctx: EngineContext, feedback?: string[]): Promise<{ summary: string }> {
+  async implement(ctx: EngineContext, feedback?: string[]): Promise<{ summary: string; question?: string }> {
     const { state, repos, budget, tracer, workRoot } = ctx;
     budget.beginStep();
     state.steps = budget.steps;
@@ -61,7 +61,7 @@ export class ExternalAgentEngine implements Engine {
       }
     }
 
-    return { summary: extractSummary(res.stdout) };
+    return { summary: extractSummary(res.stdout), question: extractQuestion(res.stdout) };
   }
 }
 
@@ -74,4 +74,10 @@ export function extractSummary(stdout: string): string {
   }
   const tail = stdout.trim().slice(-600).trim();
   return tail || "(the agent printed no summary)";
+}
+
+/** The "QUESTION:" line, if the agent ended on one instead of a summary. */
+export function extractQuestion(stdout: string): string | undefined {
+  const last = stdout.split("\n").filter((l) => /^\s*(SUMMARY|QUESTION):/.test(l)).at(-1);
+  return last?.match(/^\s*QUESTION:\s*(.+)$/)?.[1]?.trim();
 }

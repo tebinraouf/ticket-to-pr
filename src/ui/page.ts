@@ -52,7 +52,7 @@ export const PAGE = /* html */ `<!doctype html>
   .pill { font-size: 11px; font-weight: 600; border-radius: 999px; padding: 2px 8px; white-space: nowrap; letter-spacing: .02em; }
   .s-ready, .s-pr_opened { color: var(--ok); background: var(--ok-bg); }
   .s-failed { color: var(--bad); background: var(--bad-bg); }
-  .s-gates_failed { color: var(--warn); background: var(--warn-bg); }
+  .s-gates_failed, .s-needs_input { color: var(--warn); background: var(--warn-bg); }
   .s-running { color: var(--run); background: var(--run-bg); }
   .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--run); display: inline-block; margin-right: 5px; animation: pulse 1.2s infinite; vertical-align: 1px; }
   @keyframes pulse { 50% { opacity: .3; } }
@@ -149,7 +149,7 @@ function ago(iso) {
   if (s < 60) return s + "s ago"; if (s < 3600) return Math.round(s / 60) + "m ago";
   if (s < 86400) return Math.round(s / 3600) + "h ago"; return Math.round(s / 86400) + "d ago";
 }
-const STATUS = { ready: "ready", pr_opened: "PR opened", failed: "failed", gates_failed: "not ready", running: "running" };
+const STATUS = { ready: "ready", pr_opened: "PR opened", failed: "failed", gates_failed: "not ready", needs_input: "needs answer", running: "running" };
 function pill(status, active) {
   return h("span", { class: "pill s-" + status }, active ? h("span", { class: "dot" }) : null, STATUS[status] || status);
 }
@@ -248,6 +248,7 @@ function renderDetail() {
       h("span", {}, "fix attempts ", h("b", {}, r.fixAttempts)),
       h("span", {}, "updated ", h("b", {}, ago(r.updatedAt))),
       h("span", { class: "mono" }, r.runId)),
+    r.question ? h("div", { class: "banner" }, "The agent asks: " + r.question + "  Answer with: t2pr continue " + r.runId + " --message \"...\"") : null,
     r.error ? h("div", { class: "banner" }, r.error) : null,
     r.summary ? [h("h2", {}, "Summary"), h("div", { class: "card summary" }, r.summary)] : null,
     h("h2", {}, r.repos.length > 1 ? "Repositories (" + r.repos.length + ")" : "Repository"),

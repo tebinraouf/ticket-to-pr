@@ -51,6 +51,7 @@ export function handoffNote(state: RunState, events: TraceLine[]): string {
   const list = (items: string[]) => items.map((i) => `- ${i}`).join("\n");
 
   const why = [`**Status: ${state.status}**`];
+  if (state.question) why.push(`The agent asks: ${state.question}`);
   if (state.error) why.push(`Stopped because: ${state.error}`);
   if (failedGates.length) {
     why.push(`Failed gates:\n${list(failedGates.map((g) => `**${g.name}**: ${g.detail.split("\n")[0]}`))}`);
@@ -107,12 +108,14 @@ function howToContinue(state: RunState): string {
   const worktrees = `\`\`\`\n${state.repos.map((r) => `cd ${r.worktreeDir}`).join("\n")}\n\`\`\``;
   const fresh = "Add `--fresh` to start over instead. That deletes the worktrees and the branch, including any uncommitted work in them.";
   switch (state.status) {
+    case "needs_input":
+      return `Answer with:\n\`\`\`\nt2pr continue ${state.runId} --message "your answer"\n\`\`\`\nOr reply on the issue, if the ticket came from one, and run \`t2pr continue ${state.runId}\`.`;
     case "pr_opened":
-      return `The draft PRs are open. Review, approve and merge them. The work is also in:\n${worktrees}`;
+      return `The draft PRs are open. Review, approve and merge them. To have the agent act on review comments and CI failures, run \`t2pr continue ${state.runId}\`. The work is also in:\n${worktrees}`;
     case "ready":
       return `The change is committed on the branch but nothing was pushed. Inspect or push it from:\n${worktrees}\nRe-running the same \`t2pr run\` command returns this result without doing work. ${fresh}`;
     case "gates_failed":
-      return `Nothing was committed or pushed. The agent's uncommitted work is in:\n${worktrees}\nThe run used all its fix attempts, so re-running the same \`t2pr run\` command returns this result without retrying. Finish the change by hand in the worktree, or re-run with \`--fresh\` to start over, which deletes the worktrees and the branch, including that uncommitted work.`;
+      return `Nothing was committed or pushed. The agent's uncommitted work is in:\n${worktrees}\nThe run used all its fix attempts, so re-running the same \`t2pr run\` command returns this result without retrying. Choose one:\n- Fix it by hand in the worktree, then \`t2pr continue ${state.runId}\` re-checks it and carries on.\n- Give the agent a hint: \`t2pr continue ${state.runId} --message "..."\`. Add \`--engine\` to hand it to a different engine.\n- Re-run with \`--fresh\` to start over, which deletes the worktrees and the branch, including that uncommitted work.`;
     default:
       return `Nothing was pushed. Work so far is in:\n${worktrees}\nRe-run the same \`t2pr run\` command to resume from the last checkpoint: finished steps are not repeated. ${fresh}`;
   }

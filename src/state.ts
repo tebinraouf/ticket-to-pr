@@ -15,6 +15,14 @@ export interface RepoState {
   /** Commit the branch started from. Changes are measured against it. */
   baseSha?: string;
   commitSha?: string;
+  /** Every commit the tool made, so later ones by people can be told apart. */
+  commits?: string[];
+  /** Set while following up: the commit the next one goes on top of. */
+  parentSha?: string;
+  /** The repo's setup command has run in the worktree. */
+  setupDone?: boolean;
+  /** Last commit pushed to the PR. */
+  pushedSha?: string;
   prUrl?: string;
 }
 
@@ -44,6 +52,16 @@ export interface RunState {
   /** Files a human should read first, riskiest first, with the reason. */
   readFirst?: string[];
   summary?: string;
+  /** What the agent needs a person to answer, when status is needs_input. */
+  question?: string;
+  /** Never push or open PRs, also when the run is continued later. */
+  dryRun?: boolean;
+  /** A follow-up has started but the worktrees are not synced with the PR yet. */
+  syncPending?: boolean;
+  /** Steps and tokens used before the current follow-up, which gets its own budget. */
+  budgetBase?: { steps: number; tokens: number };
+  /** When feedback was last collected. Older comments have been handled. */
+  feedbackAt?: string;
   error?: string;
   createdAt: string;
   updatedAt: string;

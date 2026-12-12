@@ -24,6 +24,8 @@ export interface ToolOutcome {
   guardrail?: string;
   /** Set by the finish tool. */
   finished?: { summary: string };
+  /** Set by the ask_human tool. Pauses the run. */
+  question?: string;
 }
 
 const MAX_OUTPUT_CHARS = 12_000;
@@ -254,6 +256,22 @@ const tools: Tool[] = [
     handler: async (input) => {
       const summary = str(input, "summary");
       return { output: "finish requested; running gates", isError: false, finished: { summary } };
+    },
+  },
+  {
+    spec: {
+      name: "ask_human",
+      description:
+        "Pause and ask a person, only when the ticket is ambiguous in a way that changes the result and the code does not settle it. Ask everything in one call.",
+      inputSchema: {
+        type: "object",
+        properties: { question: { type: "string" } },
+        required: ["question"],
+      },
+    },
+    handler: async (input) => {
+      const question = str(input, "question");
+      return { output: "run paused for an answer", isError: false, question };
     },
   },
 ];
