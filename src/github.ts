@@ -11,7 +11,7 @@ export const PR_BODY_MAX = 60_000;
 /**
  * Opens a draft pull request for one repo with the GitHub CLI. Idempotent:
  * if a PR already exists for the branch, it is reused instead of duplicated.
- * Draft is deliberate: a human approves before anything merges.
+ * Draft is deliberate: a person approves the merge, unless `t2pr loop` was allowed to.
  */
 export async function openDraftPr(
   repo: RepoState,
@@ -124,6 +124,6 @@ ${runTimeline}
 
 </details>
 
-_Opened as a draft by ticket-to-pr. A human reviews and approves before merge._`;
+_Opened as a draft by ticket-to-pr. A person approves the merge, unless the loop was allowed to merge low-risk changes here._`;
   return body(timeline(events, PR_BODY_MAX - 1 - body("").length));
 }

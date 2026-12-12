@@ -110,6 +110,24 @@ export interface ExternalCommand {
   env?: string[];
   /** Seconds before the command is stopped. Default 1800. */
   timeoutSec?: number;
+  /**
+   * For a command that prints one JSON object: dot-separated paths to the
+   * answer and the token counts. Several token paths are added together.
+   */
+  json?: { text: string; inputTokens?: string[]; outputTokens?: string[] };
+  /** The model the command runs. `t2pr loop` only merges when author and reviewer differ. */
+  model?: string;
+}
+
+/** A repository `t2pr loop` works on. */
+export interface LoopRepo {
+  path: string;
+  /** Let the loop merge low-risk PRs, once the trial is over. Off by default. */
+  autoMerge?: boolean;
+  /** Globs of files whose changes always wait for a person. */
+  alwaysAsk?: string[];
+  /** Must succeed after a merge: a command that exits 0, or a URL that answers 2xx. */
+  deployCheck?: { command?: string[]; url?: string };
 }
 
 /** Per-developer settings in `$T2PR_HOME/config.json`. */
@@ -132,6 +150,11 @@ export interface LocalSettings {
     writeDenylist?: string[];
     maxRunsPerDay?: number;
     maxTokensPerDay?: number;
+  };
+  loop?: {
+    repos: LoopRepo[];
+    /** Local times between which new tickets may start, e.g. 22:00 to 07:00. */
+    hours?: { from: string; to: string };
   };
 }
 

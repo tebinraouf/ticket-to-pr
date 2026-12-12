@@ -8,6 +8,9 @@ export const COMMENT_MARK = "<!-- ticket-to-pr -->";
 /** On a public repo anyone can comment. Only people with a role on it may steer the agent. */
 const TRUSTED = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
 
+/** Whether GitHub says this author has a role on the repo. */
+export const isTrusted = (association: string) => TRUSTED.has(association);
+
 interface Comment {
   body: string;
   association: string;
@@ -18,12 +21,13 @@ interface Comment {
 /** Comments worth acting on: new, from trusted people, not empty and not ours. */
 export function trustedFeedback(comments: Comment[], since: string): string[] {
   return comments
-    .filter((c) => c.body.trim() && TRUSTED.has(c.association) && !c.body.includes(COMMENT_MARK))
+    .filter((c) => c.body.trim() && isTrusted(c.association) && !c.body.includes(COMMENT_MARK))
     .filter((c) => Date.parse(c.at) > Date.parse(since))
     .map((c) => `${c.where}: ${truncate(c.body.trim(), 2_000)}`);
 }
 
-async function gh(args: string[], cwd: string): Promise<string> {
+/** Runs the GitHub CLI with only the GitHub tokens, and throws with its message if it fails. */
+export async function gh(args: string[], cwd: string): Promise<string> {
   const res = await run(["gh", ...args], { cwd, env: safeEnv(passEnv(["GH_TOKEN", "GITHUB_TOKEN", "GH_HOST"])) });
   if (res.code !== 0) throw new Error(`gh ${args.slice(0, 2).join(" ")} failed: ${res.stderr.trim() || res.stdout.trim()}`);
   return res.stdout;

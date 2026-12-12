@@ -13,9 +13,11 @@ const MAX_NUDGES = 2;
  */
 export class ToolLoopEngine implements Engine {
   readonly name: string;
+  readonly model?: string;
 
   constructor(private readonly provider: ModelProvider) {
     this.name = `tools:${provider.name}`;
+    this.model = provider.model;
   }
 
   async implement(ctx: EngineContext, feedback?: string[]): Promise<{ summary: string; question?: string }> {

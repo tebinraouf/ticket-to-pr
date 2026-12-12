@@ -46,7 +46,15 @@ export interface RunOptions {
    * Continue a finished run. The feedback goes to the agent; an
    * empty list re-checks the worktrees as they are, for work a person did.
    */
-  followUp?: { feedback: string[]; /** When the feedback was collected. */ at: string };
+  followUp?: {
+    feedback: string[];
+    /** When the feedback was collected. */
+    at: string;
+    /** Merge the latest base branch into the PR first. */
+    mergeBase?: boolean;
+  };
+  /** Start from the base branch on origin instead of the local one. */
+  latest?: boolean;
   /** Print progress to stderr. */
   verbose?: boolean;
 }
@@ -115,6 +123,7 @@ export async function runTicket(opts: RunOptions): Promise<RunResult> {
   state.status = "running";
   state.engine = engine.name;
   state.dryRun = Boolean(opts.dryRun);
+  state.models = { authors: [...new Set([...(state.models?.authors ?? []), engine.model ?? "unknown"])], reviewer: reviewer.model };
   delete state.error;
   delete state.question;
 
@@ -125,13 +134,21 @@ export async function runTicket(opts: RunOptions): Promise<RunResult> {
   try {
     await enforcePolicy(engine.name, runId);
     const repos: RepoHandle[] = [];
+    const merged = new Set<RepoState>();
     for (const r of state.repos) {
-      let ws = await Workspace.open(r);
+      const fromOrigin = opts.latest && !r.baseSha;
+      if (fromOrigin) await git(["fetch", "origin", r.baseBranch], r.repoRoot);
+      let ws = await Workspace.open({ ...r, startPoint: fromOrigin ? `origin/${r.baseBranch}` : undefined });
       if (state.syncPending && r.commitSha) {
         r.pushedSha ??= r.prUrl ? r.commitSha : undefined;
         r.parentSha = r.commitSha;
         if (r.prUrl) {
-          const { head, baseSha } = await ws.pull(r.baseBranch);
+          const { head, baseSha } = await ws.pull(r.baseBranch, opts.followUp?.mergeBase);
+          if (opts.followUp?.mergeBase && head !== r.commitSha) {
+            r.commits = [...(r.commits ?? [r.commitSha]), head];
+            r.commitSha = head;
+            merged.add(r);
+          }
           r.parentSha = head;
           r.baseSha = baseSha;
           ws = await Workspace.open(r);
@@ -239,7 +256,7 @@ export async function runTicket(opts: RunOptions): Promise<RunResult> {
         await tracer.emit({ type: "pr", repo: r.name, url: pr.url, reused: pr.reused });
         await save();
         // A comment, not a new description: people may have edited that.
-        if (update) await commentOn("pr", pr.url, `Pushed ${r.commitSha!.slice(0, 8)}: ${state.summary ?? "follow-up"}`, r.repoRoot);
+        if (update) await commentOn("pr", pr.url, merged.has(r) && state.fixAttempts === 0 ? `Merged ${r.baseBranch} into this branch and ran the checks again.` : `Pushed ${r.commitSha!.slice(0, 8)}: ${state.summary ?? "follow-up"}`, r.repoRoot);
       }
       // Each PR was opened before its siblings had URLs; now link them all.
       if (opened && changed.length > 1) {

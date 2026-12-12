@@ -77,3 +77,11 @@ Weakened tests block, because there is rarely a good reason and the agent can un
 ## 15. Limits live outside the repos
 
 Allowed engines, protected paths and daily limits can be set in `$T2PR_HOME/config.json`. A repo's own config cannot loosen them, and the agent never sees a path to that file.
+
+## 16. The loop merges only what is boring
+
+A loop that waits for a person on every change is safe but stalls. One that merges whatever passes will sooner or later merge something its author and reviewer both got wrong. So merging is off by default, needs ten PRs decided by a person first, and then covers only small, tested changes with no sign of risk, reviewed by a different model than the one that wrote them. The risk check for merging searches every changed line, comments included. The "Read first" list skips comments, which is fine for advice, but unusual code could hide a line from it.
+
+When the base branch breaks after its own merge, the loop opens a revert PR and stops. It does not merge the revert: the merge may not be the cause, and a wrong revert makes things worse.
+
+The merge rules and the loop are on this repo's own always-ask list, so the tool cannot loosen them unseen.

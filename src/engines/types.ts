@@ -24,6 +24,8 @@ export interface EngineContext {
  */
 export interface Engine {
   readonly name: string;
+  /** The model behind it, when known. */
+  readonly model?: string;
   /**
    * Makes changes in the worktrees until the engine believes the ticket is
    * done. `feedback` lists problems from the last gates or review, if any.

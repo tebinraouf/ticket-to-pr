@@ -2,13 +2,14 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
-import { runTicket, type RepoInput, type RunResult } from "./agent.js";
+import { resolveRepos, runTicket, type RepoInput, type RunResult } from "./agent.js";
 import { loadLocalSettings, t2prHome } from "./config.js";
 import { prepareContinue } from "./continue.js";
 import { doctor, formatDoctor } from "./doctor.js";
-import { pickEngine } from "./engine-select.js";
+import { autoEngine, pickEngine } from "./engine-select.js";
 import { loadIssueTicket } from "./github.js";
 import { fetchOutcomes, formatOutcomeStats, loadOutcomes, outcomeStats, saveOutcomes, type Outcome } from "./outcomes.js";
+import { formatLoop, loadLoop, resumeLoop, runLoop } from "./loop.js";
 import { startUi } from "./ui/server.js";
 import { loadAllStates, loadState, runDir } from "./state.js";
 import { computeStats, formatStats } from "./stats.js";
@@ -18,8 +19,9 @@ const HELP = `ticket-to-pr: turn a ticket into reviewed, tested draft pull reque
 
 Usage:
   t2pr run (--ticket <file.md|file.json> | --issue <number|url>) [--repo <path> | --repo name=path ...]
-           [--engine api|external] [--model <id>] [--dry-run] [--fresh]
+           [--engine api|external|auto] [--model <id>] [--dry-run] [--fresh]
   t2pr continue <run-id> [--message <text>] [--engine api|external]
+  t2pr loop [status | resume]
   t2pr ui [--port 4317] [--read-only]
   t2pr doctor [--repo <path>]
   t2pr stats
@@ -36,6 +38,9 @@ Options:
   --engine    api: call the model API with built-in tools (needs an API key)
               external: drive the agent CLI set in ${"$"}T2PR_HOME/config.json
               or the name of an entry under "agents" in that file
+              auto (run only): the engine with the highest share of delivered
+              runs in these repos, among those with at least 5 finished runs;
+              if none has enough, the same choice as without --engine
   --message   With continue: an answer or instruction for the agent. Review
               comments, CI failures and issue replies are collected as well
   --model     Model id for the api engine (or T2PR_MODEL, or .t2pr.json)
@@ -85,6 +90,20 @@ async function main(): Promise<number> {
       process.once("SIGTERM", resolve);
     });
     await ui.close();
+    return 0;
+  }
+
+  if (command === "loop") {
+    if (arg === "status") process.stdout.write(formatLoop(await loadLoop()));
+    else if (arg === "resume") await resumeLoop();
+    else if (arg) throw new Error(`loop takes "status" or "resume", not "${arg}"`);
+    else {
+      await runLoop({
+        pick: (repo) => pickEngine(values.engine, values.model, repo),
+        log: (line) => console.error(`${new Date().toLocaleTimeString()} ${line}`),
+        verbose: !values.quiet,
+      });
+    }
     return 0;
   }
 
@@ -150,7 +169,10 @@ async function main(): Promise<number> {
 
   const repos = parseRepos(values.repo ?? [process.cwd()]);
   const ticket = values.ticket ? await loadTicket(values.ticket) : await loadIssueTicket(values.issue!, repos[0]!.path);
-  const { engine, reviewer } = pickEngine(values.engine, values.model, repos[0]!.path);
+  const auto = values.engine === "auto" ? await autoEngine(values.model, resolveRepos(repos).map((r) => r.path)) : undefined;
+  const { engine, reviewer } = auto ?? pickEngine(values.engine, values.model, repos[0]!.path);
+  // Shown with --quiet too: it is a decision made for the person, not progress.
+  if (auto) console.error(auto.explanation);
 
   if (!values.quiet) {
     console.error(`▶ ${ticket.id}: ${ticket.title}`);

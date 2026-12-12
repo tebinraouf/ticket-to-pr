@@ -80,7 +80,7 @@ export function run(
 export async function git(args: string[], cwd: string): Promise<string> {
   const env = { ...process.env, GIT_TERMINAL_PROMPT: "0" };
   const fallback =
-    args[0] === "commit" && (await run(["git", "config", "user.email"], { cwd, env })).code !== 0
+    ["commit", "merge", "revert"].includes(args[0]!) && (await run(["git", "config", "user.email"], { cwd, env })).code !== 0
       ? ["-c", "user.name=ticket-to-pr", "-c", "user.email=ticket-to-pr@users.noreply.github.com"]
       : [];
   const res = await run(["git", ...fallback, ...args], { cwd, env });
