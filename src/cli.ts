@@ -10,6 +10,7 @@ import { fetchFeedback } from "./followup.js";
 import { loadIssueTicket } from "./github.js";
 import { fetchOutcomes, formatOutcomeStats, loadOutcomes, outcomeStats, saveOutcomes, type Outcome } from "./outcomes.js";
 import { formatLoop, loadLoop, resumeLoop, runLoop } from "./loop.js";
+import { notify } from "./notify.js";
 import { startUi } from "./ui/server.js";
 import { loadAllStates, loadState, runDir } from "./state.js";
 import { computeStats, formatStats } from "./stats.js";
@@ -101,6 +102,7 @@ async function main(): Promise<number> {
       await runLoop({
         pick: (repo) => pickEngine(values.engine, values.model, repo),
         log: (line) => console.error(`${new Date().toLocaleTimeString()} ${line}`),
+        notify,
         verbose: !values.quiet,
       });
     }

@@ -173,6 +173,8 @@ Each step does the most urgent thing first:
 
 It pauses when two tickets in a row fail, when CI on the base branch is red, or when a merge breaks CI or the deploy check. If the loop made that merge, it also opens a draft PR that reverts it. `t2pr loop status` shows why it paused, and `t2pr loop resume` lets it go on.
 
+On macOS, a system notification tells you once when the loop pauses and when a ticket is waiting for your answer.
+
 ### Merging without you
 
 Off unless a repo sets `"autoMerge": true`, and even then only after you have merged or closed 10 of the loop's PRs in that repo. Until then it records what it would have done, and `t2pr loop status` shows that next to what you did. A PR merges on its own only if all of this holds:
@@ -297,6 +299,7 @@ The unit tests use a scripted model and a fake agent CLI, so they run offline an
 src/
   agent.ts       the run: repos, engine, gates, review, fix attempts, commits, PRs
   loop.ts        issues to merged changes, one at a time; merge.ts decides what may merge
+  notify.ts      macOS notifications when the loop needs a person
   engines/       tool loop on a model API, or an outside agent CLI
   tools/         tools the model can call
   guardrails.ts  budgets, path denylist, command allow list
