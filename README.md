@@ -31,11 +31,11 @@ The engine is the part that writes code. It can be the built-in tool loop on a m
 npx tsx src/cli.ts ui
 ```
 
-This starts a local web UI and prints a link. It shows every run in `$T2PR_HOME`: status, each repo's branch, commit and PR, the gates, the review verdict, a timeline built from the trace, the diff per repo, and the ticket. Running runs update live, including ones started from a terminal. The New run button starts a run from the browser with a Markdown ticket, one or more repo paths, the engine and a dry-run switch (on by default).
+This starts a local web UI and prints a link. It shows every run in `$T2PR_HOME`: status, each repo's branch, commit and PR, the gates, the review verdict, a timeline built from the trace, the diff per repo, and the ticket. Running runs update live, including ones started from a terminal. The New run button starts a run from the browser with a Markdown ticket, one or more repo paths, the engine and a dry-run switch (on by default). A finished run has a text box and a button on its page to continue it, with the same effect as `t2pr continue <run-id> --message "..."`.
 
 ![A two-repo run in the UI](docs/ui-run.png)
 
-The server listens on 127.0.0.1 only. Every API call needs the token in the printed link, and requests with a non-loopback Host header are refused, so another site open in the same browser can't read your runs or start one. Pass `--read-only` to turn off starting runs, and `--port` to change the port (default 4317). The page has no dependencies and loads nothing from the internet.
+The server listens on 127.0.0.1 only. Every API call needs the token in the printed link, and requests with a non-loopback Host header are refused, so another site open in the same browser can't read your runs or start one. Pass `--read-only` to turn off starting and continuing runs, and `--port` to change the port (default 4317). The page has no dependencies and loads nothing from the internet.
 
 ## Guardrails
 

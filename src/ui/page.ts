@@ -248,8 +248,9 @@ function renderDetail() {
       h("span", {}, "fix attempts ", h("b", {}, r.fixAttempts)),
       h("span", {}, "updated ", h("b", {}, ago(r.updatedAt))),
       h("span", { class: "mono" }, r.runId)),
-    r.question ? h("div", { class: "banner" }, "The agent asks: " + r.question + "  Answer with: t2pr continue " + r.runId + " --message '...'") : null,
+    r.question ? h("div", { class: "banner" }, "The agent asks: " + r.question + (S.info?.allowStart ? "" : "  Answer with: t2pr continue " + r.runId + " --message '...'")) : null,
     r.error ? h("div", { class: "banner" }, r.error) : null,
+    renderContinue(r),
     r.summary ? [h("h2", {}, "Summary"), h("div", { class: "card summary" }, r.summary)] : null,
     h("h2", {}, r.repos.length > 1 ? "Repositories (" + r.repos.length + ")" : "Repository"),
     h("div", { class: "repos" }, r.repos.map((x) => h("div", { class: "card repo" },
@@ -279,6 +280,41 @@ function renderDetail() {
       h("button", { class: "tab" + (S.tab === "diff" ? " on" : ""), onclick: () => setTab("diff") }, "Diff"),
       h("button", { class: "tab" + (S.tab === "ticket" ? " on" : ""), onclick: () => setTab("ticket") }, "Ticket")),
     S.tab === "timeline" ? renderTimeline(d.trace) : S.tab === "diff" ? renderDiff() : renderTicket(r.ticket));
+}
+
+// One form per run, kept across renders so a refresh never loses what was typed.
+const forms = new Map();
+function continueForm(runId) {
+  if (forms.has(runId)) return forms.get(runId);
+  const label = h("span", {}), note = h("div", { class: "muted", role: "status" });
+  const text = h("textarea", { style: "min-height:80px" });
+  const go = h("button", { class: "btn primary", type: "button" }, "Continue run");
+  const form = { label, busy: false, el: h("div", { class: "card form", style: "margin-top:14px" },
+    h("label", {}, label, text), h("div", { class: "row" }, go, note)) };
+  const say = (msg, bad) => { note.className = bad ? "formerr" : "muted"; note.textContent = msg; };
+  go.addEventListener("click", async () => {
+    form.busy = go.disabled = text.readOnly = true;
+    say("Checking for failing checks and new comments…");
+    try {
+      const res = await api("/api/runs/" + encodeURIComponent(runId) + "/continue", { method: "POST", body: JSON.stringify({ message: text.value }) });
+      if (res.started) text.value = "";
+      say(res.started ? "" : res.message);
+    } catch (e) { say(e.message, true); }
+    await refreshList(); await refreshDetail();
+    form.busy = go.disabled = text.readOnly = false;
+    render(true);
+  });
+  forms.set(runId, form);
+  return form;
+}
+
+function renderContinue(r) {
+  if (!S.info?.allowStart) return null;
+  const form = continueForm(r.runId);
+  // While its own request is pending the run counts as active, but the form must stay.
+  if (!form.busy && (r.active || r.status === "running")) return null;
+  form.label.textContent = r.status === "needs_input" ? "Your answer" : "Instruction for the agent (optional). CI failures and new review comments are collected as well.";
+  return form.el;
 }
 
 function renderTicket(t) {
@@ -406,8 +442,12 @@ function render(force) {
   lastHtmlKey = key;
   const main = document.querySelector("main");
   const scroll = main ? main.scrollTop : 0;
-  const search = document.activeElement?.classList.contains("search");
+  const focused = document.activeElement;
+  const search = focused?.classList.contains("search");
+  const textScroll = focused?.scrollTop;
   root.replaceChildren(h("div", { class: "app" }, renderList(), h("main", {}, renderDetail())));
+  // The continue form is the same element as before, but moving it dropped its focus.
+  if (focused?.isConnected && focused !== document.activeElement) { focused.focus({ preventScroll: true }); focused.scrollTop = textScroll; }
   const m2 = document.querySelector("main"); if (m2) m2.scrollTop = scroll;
   if (search) { const s = document.querySelector(".search"); s.focus(); s.setSelectionRange(s.value.length, s.value.length); }
 }
@@ -415,7 +455,8 @@ function render(force) {
 async function tick() {
   await refreshList();
   const cur = S.runs.find((r) => r.runId === S.sel);
-  if (!S.detail || !cur || cur.updatedAt !== S.detail.run?.updatedAt) await refreshDetail();
+  // A run can stop being active without another save, and the form depends on it.
+  if (!S.detail || !cur || cur.updatedAt !== S.detail.run?.updatedAt || cur.active !== S.detail.run?.active) await refreshDetail();
   render(false);
 }
 
