@@ -146,7 +146,7 @@ export async function runTicket(opts: RunOptions): Promise<RunResult> {
         }
         r.setupDone = true;
       }
-      repos.push({ ws, config });
+      repos.push({ ws, config, parentSha: r.parentSha });
     }
     delete state.syncPending;
     await save();

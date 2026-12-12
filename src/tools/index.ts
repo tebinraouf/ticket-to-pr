@@ -11,6 +11,8 @@ import type { Workspace } from "../workspace.js";
 export interface RepoHandle {
   ws: Workspace;
   config: AgentConfig;
+  /** The commit a follow-up started from. Unset on a first run. */
+  parentSha?: string;
 }
 
 export interface ToolContext {

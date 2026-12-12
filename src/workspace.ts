@@ -91,16 +91,16 @@ export class Workspace {
     return out.split("\n").filter(Boolean);
   }
 
-  /** Unified diff from the base commit to the working tree, new files included. */
-  async diff(): Promise<string> {
+  /** Unified diff from `since` (the base commit by default) to the working tree, new files included. */
+  async diff(since = this.baseSha): Promise<string> {
     await git(["add", "--intent-to-add", "--all"], this.root);
-    return git(["diff", "--no-color", this.baseSha], this.root);
+    return git(["diff", "--no-color", since], this.root);
   }
 
-  /** Files that differ from the base commit, committed or not. */
-  async changedFiles(): Promise<string[]> {
+  /** Files that differ from `since` (the base commit by default), committed or not. */
+  async changedFiles(since = this.baseSha): Promise<string[]> {
     await git(["add", "--intent-to-add", "--all"], this.root);
-    const out = await git(["diff", "--name-only", this.baseSha], this.root);
+    const out = await git(["diff", "--name-only", since], this.root);
     return out.split("\n").filter(Boolean);
   }
 
@@ -122,14 +122,16 @@ export class Workspace {
   }
 
   /**
-   * Brings in commits people pushed to the PR. Returns the new head and the
+   * Brings in commits people pushed to the PR. Returns the PR's head and the
    * commit to measure the change against, which moves if they merged the
    * base branch in. Fast-forward only: a rewritten branch needs a person.
    */
   async pull(baseBranch: string): Promise<{ head: string; baseSha: string }> {
     await git(["fetch", "origin", this.branch], this.root);
     await git(["merge", "--ff-only", "FETCH_HEAD"], this.root);
-    const head = (await git(["rev-parse", "HEAD"], this.root)).trim();
+    // Not HEAD: an agent may have left unpushed commits there, and the gates
+    // take everything up to this commit as already on the PR.
+    const head = (await git(["rev-parse", "FETCH_HEAD"], this.root)).trim();
     await git(["fetch", "origin", baseBranch], this.root);
     const baseSha = (await git(["merge-base", "HEAD", "FETCH_HEAD"], this.root)).trim();
     return { head, baseSha };

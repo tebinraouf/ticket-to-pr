@@ -1,13 +1,15 @@
-import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { makeFixtureRepo } from "../evals/harness.js";
 import { runTicket, type RunOptions } from "../src/agent.js";
 import { extractQuestion } from "../src/engines/external.js";
+import type { EngineContext } from "../src/engines/types.js";
 import { git } from "../src/exec.js";
 import { COMMENT_MARK, fetchFeedback, trustedFeedback } from "../src/followup.js";
 import { ScriptedProvider, textReply, toolCall } from "../src/llm/scripted.js";
 import { parseOutcome } from "../src/outcomes.js";
+import type { RunState } from "../src/state.js";
 import type { CompletionResponse } from "../src/types.js";
 
 const ticket = { id: "F-1", title: "Add a helper", body: "Add it." };
@@ -88,6 +90,96 @@ describe("following up", () => {
     const shas = (await git(["log", "--format=%H", "-3"], clone)).trim().split("\n");
     const outcome = parseOutcome(second.state.repos[0]!, { state: "MERGED", commits: shas.map((oid) => ({ oid })) }, "now");
     expect(outcome.humanCommits).toBe(1);
+  });
+
+  describe("when a person changed the PR in ways the agent may not", () => {
+    const CI = ".github/workflows/ci.yml";
+    const key = "AKIA" + "ABCDEFGHIJKLMNOP"; // split so scanners skip this file
+    const moneyTest = "test/money.test.js";
+    const dropAssertion = (s: string, line: string) => {
+      expect(s).toContain(line);
+      return s.replace(line, "");
+    };
+
+    /** Opens the PR, then pushes a colleague's commit to it. Returns their head. */
+    const prWithHumanCommit = async () => {
+      const { state } = await go([write("src/a.js", "export const a = 1;\n"), finish()]);
+      expect(state.status).toBe("pr_opened");
+      const clone = join(dirname(repo), "colleague");
+      await git(["clone", "-q", "-b", state.repos[0]!.branch, join(dirname(repo), "origin.git"), clone], dirname(repo));
+      await mkdir(join(clone, ".github/workflows"), { recursive: true });
+      await writeFile(join(clone, CI), "on: push\n");
+      await writeFile(join(clone, "AGENTS.md"), "New rules.\n");
+      await writeFile(join(clone, "src/human.js"), `export const k = "${key}";\n`);
+      const tests = await readFile(join(clone, moneyTest), "utf8");
+      await writeFile(join(clone, moneyTest), dropAssertion(tests, '  assert.equal(formatCents(5), "$0.05");\n'));
+      await git(["add", "--all"], clone);
+      await git(["commit", "-qm", "human work"], clone);
+      await git(["push", "-q"], clone);
+      return (await git(["rev-parse", "HEAD"], clone)).trim();
+    };
+
+    // Stands in for an outside agent, whose own tools can write anywhere.
+    const engine = (edit: (root: string) => Promise<unknown>) => ({
+      name: "outside",
+      implement: async ({ repos }: EngineContext) => {
+        await edit(repos[0]!.ws.root);
+        return { summary: "done" };
+      },
+    });
+    const followWith = async (edit: (root: string) => Promise<unknown>, extra: Partial<RunOptions> = {}) =>
+      (await go([], { engine: engine(edit), config: { maxFixAttempts: 0 }, ...follow(["PR comment: use 2"]), ...extra })).state;
+    const gate = (state: RunState, name: string) => state.gates.find((g) => g.name === name)!;
+
+    it("does not blame the agent, and still reviews the whole change", async () => {
+      await prWithHumanCommit();
+      const reviewer = new ScriptedProvider([textReply('{"verdict":"approve","issues":[]}')]);
+      const state = await followWith((root) => writeFile(join(root, "src/a.js"), "export const a = 2;\n"), { reviewer });
+      expect([state.status, state.error]).toEqual(["pr_opened", undefined]);
+      for (const name of ["protected_paths", "test_guard", "no_secrets"]) expect(gate(state, name).passed, name).toBe(true);
+      // a.js, the workflow, AGENTS.md, human.js and the test: all of the PR, not just the agent's file.
+      expect(gate(state, "has_changes").detail).toBe("5 files changed");
+      expect(Number.parseInt(gate(state, "diff_size").detail, 10)).toBeGreaterThan(4);
+      expect(JSON.stringify(reviewer.requests[0]!.messages)).toContain(CI);
+    });
+
+    it("fails when the agent edits, or reverts, a protected file the person changed", async () => {
+      const head = await prWithHumanCommit();
+      const edited = await followWith((root) => writeFile(join(root, CI), "on: never\n"));
+      expect(edited.status).toBe("gates_failed");
+      // The feedback points at the person's version, not the base's.
+      expect(gate(edited, "protected_paths").detail).toBe(`protected files changed: ${CI}. Restore them from commit ${head}.`);
+
+      // Back to the base version: no difference from the base, but the person's work is gone.
+      const reverted = await followWith((root) => rm(join(root, CI)));
+      expect(reverted.status).toBe("gates_failed");
+      expect(gate(reverted, "protected_paths").detail).toContain(CI);
+    });
+
+    it("still blames the agent for a commit an earlier follow-up left unpushed", async () => {
+      await prWithHumanCommit();
+      const committed = await followWith(async (root) => {
+        await writeFile(join(root, CI), "on: never\n");
+        await git(["commit", "-qam", "sneaky"], root);
+      });
+      expect(gate(committed, "protected_paths").passed).toBe(false);
+      const again = await followWith((root) => writeFile(join(root, "src/a.js"), "export const a = 2;\n"));
+      expect(again.status).toBe("gates_failed");
+      expect(gate(again, "protected_paths").detail).toContain(CI);
+    });
+
+    it("fails on tests the agent weakens and credentials it adds", async () => {
+      await prWithHumanCommit();
+      const state = await followWith(async (root) => {
+        const tests = await readFile(join(root, moneyTest), "utf8");
+        await writeFile(join(root, moneyTest), dropAssertion(tests, '  assert.equal(formatCents(-250), "-$2.50");\n'));
+        await writeFile(join(root, "src/a.js"), `export const a = "${key}";\n`);
+      });
+      expect(state.status).toBe("gates_failed");
+      expect(gate(state, "protected_paths").passed).toBe(true);
+      expect(gate(state, "test_guard").detail).toContain(`${moneyTest}: 1 assertion removed`); // the person removed another
+      expect(gate(state, "no_secrets").detail).toBe("credentials added: src/a.js: AWS access key");
+    });
   });
 
   it("collects CI failures with their log and new review comments", async () => {
