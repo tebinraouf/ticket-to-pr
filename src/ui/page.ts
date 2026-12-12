@@ -47,7 +47,8 @@ export const PAGE = /* html */ `<!doctype html>
   .run .top { display: flex; gap: 8px; align-items: center; justify-content: space-between; }
   .run .id { font-family: var(--mono); font-size: 12px; color: var(--muted); }
   .run .title { margin: 3px 0 4px; font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .run .meta { font-size: 12px; color: var(--muted); display: flex; gap: 10px; flex-wrap: wrap; }
+  .stats { padding: 0 12px; }
+  .run .meta, .stats { font-size: 12px; color: var(--muted); display: flex; gap: 10px; flex-wrap: wrap; }
   .pill { font-size: 11px; font-weight: 600; border-radius: 999px; padding: 2px 8px; white-space: nowrap; letter-spacing: .02em; }
   .s-ready, .s-pr_opened { color: var(--ok); background: var(--ok-bg); }
   .s-failed { color: var(--bad); background: var(--bad-bg); }
@@ -173,8 +174,9 @@ function readToken() {
 
 async function refreshList() {
   try {
-    const { runs } = await api("/api/runs");
+    const { runs, stats } = await api("/api/runs");
     S.runs = runs;
+    S.stats = stats;
     if (!S.sel && runs.length) S.sel = runs[0].runId;
   } catch (e) { S.listError = e.message; }
 }
@@ -191,6 +193,17 @@ async function refreshDetail() {
   } catch (e) { S.detail = { error: e.message }; }
 }
 
+function renderStats() {
+  const s = S.stats, done = s ? s.delivered + s.notDelivered : 0;
+  if (!done) return null;
+  const top = s.failedGates[0];
+  return h("div", { class: "stats", title: "Across all finished runs" },
+    h("span", {}, s.delivered + "/" + done + " delivered"),
+    h("span", {}, s.firstPass + " first pass"),
+    s.avgTokens ? h("span", {}, Math.round(s.avgTokens / 1000) + "k tokens/run") : null,
+    top ? h("span", {}, "top stop: " + top.name) : null);
+}
+
 function renderList() {
   const q = S.filter.toLowerCase();
   const runs = S.runs.filter((r) => !q || (r.ticketId + " " + r.title + " " + r.repos.map((x) => x.name).join(" ")).toLowerCase().includes(q));
@@ -198,6 +211,7 @@ function renderList() {
     h("div", { class: "brand" },
       h("div", {}, h("b", {}, "ticket-to-pr"), h("small", { title: S.info?.home || "" }, S.info?.home || "")),
       S.info?.allowStart ? h("button", { class: "btn primary", onclick: openNewRun }, "New run") : null),
+    renderStats(),
     h("input", { class: "search", placeholder: "Filter runs", value: S.filter, oninput: (e) => { S.filter = e.target.value; render(true); } }),
     h("div", { class: "runs" },
       runs.length ? runs.map((r) => h("button", { class: "run" + (r.runId === S.sel ? " sel" : ""), onclick: () => select(r.runId) },
@@ -386,7 +400,7 @@ function render(force) {
       h("p", {}, "Open the link printed by ", h("code", {}, "t2pr ui"), ". It carries the access token for this session.")));
     return;
   }
-  const key = JSON.stringify([S.runs, S.sel, S.detail, S.diffFor, S.tab, S.filter, S.info]);
+  const key = JSON.stringify([S.runs, S.stats, S.sel, S.detail, S.diffFor, S.tab, S.filter, S.info]);
   if (!force && key === lastHtmlKey) return;
   lastHtmlKey = key;
   const main = document.querySelector("main");

@@ -5,16 +5,19 @@ import { parseArgs } from "node:util";
 import { runTicket, type RepoInput } from "./agent.js";
 import { t2prHome } from "./config.js";
 import { pickEngine } from "./engine-select.js";
+import { loadIssueTicket } from "./github.js";
 import { startUi } from "./ui/server.js";
-import { loadState, runDir } from "./state.js";
+import { loadAllStates, loadState, runDir } from "./state.js";
+import { computeStats, formatStats } from "./stats.js";
 import { loadTicket } from "./ticket.js";
 
 const HELP = `ticket-to-pr: turn a ticket into reviewed, tested draft pull requests
 
 Usage:
-  t2pr run --ticket <file.md|file.json> [--repo <path> | --repo name=path ...]
+  t2pr run (--ticket <file.md|file.json> | --issue <number|url>) [--repo <path> | --repo name=path ...]
            [--engine api|external] [--model <id>] [--dry-run] [--fresh]
   t2pr ui [--port 4317] [--read-only]
+  t2pr stats
   t2pr status <run-id>
   t2pr trace <run-id>
 
@@ -22,6 +25,8 @@ Options:
   --repo      Repository to change. Repeat for a ticket that spans several
               repos; name each one with name=path (default: current directory)
   --ticket    Ticket file in Markdown or JSON
+  --issue     GitHub issue to use as the ticket: a number in the first repo,
+              or an issue URL (needs the GitHub CLI signed in)
   --engine    api: call the model API with built-in tools (needs an API key)
               external: drive the agent CLI set in ${"$"}T2PR_HOME/config.json
   --model     Model id for the api engine (or T2PR_MODEL, or .t2pr.json)
@@ -43,6 +48,7 @@ async function main(): Promise<number> {
     options: {
       repo: { type: "string", multiple: true },
       ticket: { type: "string" },
+      issue: { type: "string" },
       engine: { type: "string" },
       "dry-run": { type: "boolean", default: false },
       fresh: { type: "boolean", default: false },
@@ -72,6 +78,11 @@ async function main(): Promise<number> {
     return 0;
   }
 
+  if (command === "stats") {
+    process.stdout.write(formatStats(computeStats(await loadAllStates())));
+    return 0;
+  }
+
   if (command === "status" || command === "trace") {
     if (!arg) throw new Error(`${command} needs a run id`);
     if (command === "trace") {
@@ -86,10 +97,10 @@ async function main(): Promise<number> {
   }
 
   if (command !== "run") throw new Error(`unknown command "${command}"\n\n${HELP}`);
-  if (!values.ticket) throw new Error("--ticket is required");
+  if (!values.ticket === !values.issue) throw new Error("give exactly one of --ticket or --issue");
 
   const repos = parseRepos(values.repo ?? [process.cwd()]);
-  const ticket = await loadTicket(values.ticket);
+  const ticket = values.ticket ? await loadTicket(values.ticket) : await loadIssueTicket(values.issue!, repos[0]!.path);
   const { engine, reviewer } = pickEngine(values.engine, values.model, repos[0]!.path);
 
   if (!values.quiet) {
@@ -118,6 +129,7 @@ async function main(): Promise<number> {
   if (state.error) console.error(`error:   ${state.error}`);
   console.error(`steps:   ${state.steps}   tokens: ${tokens ? tokens.toLocaleString("en-US") : "n/a"}   fix attempts: ${state.fixAttempts}`);
   console.error(`trace:   ${tracePath}`);
+  console.error(`handoff: ${join(runDir(state.runId), "handoff.md")}`);
   return state.status === "ready" || state.status === "pr_opened" ? 0 : 1;
 }
 

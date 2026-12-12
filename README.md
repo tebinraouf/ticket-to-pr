@@ -95,6 +95,10 @@ State is saved after every model turn, before any tool runs. If the process dies
 
 Each run writes `trace.jsonl` with every model call (tokens, latency, stop reason), tool call, guardrail hit, gate result, review verdict and fix attempt. `t2pr trace <run-id>` prints it.
 
+## Handoff
+
+Every run, whatever its status, ends by writing `handoff.md` next to the trace: why it stopped, each repo's branch, worktree and commit, how to continue, and a one-line-per-event timeline. A run that fails or runs out of fix attempts pushes nothing, so that file is its handoff. A run that opens PRs also puts the timeline in each PR description, so reviewers can see how the change was made. The timeline never includes tool output, file contents or agent output.
+
 ## Evals
 
 `evals/` holds a small fixture repository and tickets with hidden tests. The agent never sees those tests. After a run they are copied into the worktree and executed, and a ticket only counts as solved if they pass. The runner reports solve rate, turns, tokens and time per ticket, and can repeat each ticket several times to measure consistency.
@@ -103,6 +107,10 @@ Each run writes `trace.jsonl` with every model call (tokens, latency, stop reaso
 ANTHROPIC_API_KEY=... T2PR_MODEL=<model-id> npm run eval -- --trials 3
 npm run eval -- --engine external --trials 3
 ```
+
+## Stats
+
+`t2pr stats` reads every run in `$T2PR_HOME` and prints how many were delivered, how many passed gates and review first time, average steps and fix attempts, tokens, delivery per engine, and which gates were failing when runs stopped. The UI shows the same numbers above the run list.
 
 ## Usage
 
@@ -135,6 +143,8 @@ Refunding $10.01 in two parts returns $10.00.
 ```
 
 or JSON with `id`, `title`, `body` and optional `acceptanceCriteria`.
+
+A GitHub issue works too: `--issue 42` (a number in the first repo) or `--issue <issue URL>` instead of `--ticket`. Checklist items in the issue become acceptance criteria, and the PR description references the issue without closing it. Anyone who can file an issue can write the ticket text, so only run issues you have read.
 
 ## Per-repo configuration
 

@@ -1,5 +1,5 @@
 import { existsSync, realpathSync } from "node:fs";
-import { rm } from "node:fs/promises";
+import { mkdir, rename, rm, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { loadConfig, type AgentConfig } from "./config.js";
 import { ToolLoopEngine } from "./engines/tool-loop.js";
@@ -7,10 +7,11 @@ import type { Engine, EngineContext } from "./engines/types.js";
 import { git } from "./exec.js";
 import { openDraftPr, prBody, prTitle, updatePrBody } from "./github.js";
 import { Budget, BudgetExceededError } from "./guardrails.js";
+import { handoffNote, handoffPath, readTrace } from "./handoff.js";
 import { combinedDiff, reviewDiff, runGates } from "./review.js";
 import { loadState, runDir, runIdFor, runWorkRoot, saveState, type RepoState, type RunState } from "./state.js";
 import type { RepoHandle } from "./tools/index.js";
-import { Tracer } from "./trace.js";
+import { Tracer, type TraceLine } from "./trace.js";
 import type { ModelProvider, Ticket } from "./types.js";
 import { Workspace } from "./workspace.js";
 
@@ -75,6 +76,7 @@ export async function runTicket(opts: RunOptions): Promise<RunResult> {
 
   const existing = await loadState(runId);
   if (existing && ["ready", "pr_opened", "gates_failed"].includes(existing.status)) {
+    await writeHandoff(existing); // runs finished by an older version have none
     return { state: existing, tracePath: tracer.path, alreadyDone: true };
   }
 
@@ -142,6 +144,7 @@ export async function runTicket(opts: RunOptions): Promise<RunResult> {
         state.error = `not ready after ${state.fixAttempts} fix attempts: ${problems.join("; ")}`;
         await save();
         await finishTrace(tracer, state, budget);
+        await writeHandoff(state);
         return { state, tracePath: tracer.path, alreadyDone: false };
       }
       state.fixAttempts += 1;
@@ -167,21 +170,24 @@ export async function runTicket(opts: RunOptions): Promise<RunResult> {
       state.status = "ready";
     } else {
       const changed = state.repos.filter((r) => r.commitSha);
+      // Written before anything is pushed, and read once so every PR body shows the same timeline.
+      const events = await writeHandoff(state);
       for (const r of changed) {
         if (r.prUrl) continue;
-        const pr = await openDraftPr(r, prTitle(state), prBody(state, r));
+        const pr = await openDraftPr(r, prTitle(state), prBody(state, r, events));
         r.prUrl = pr.url;
         await tracer.emit({ type: "pr", repo: r.name, url: pr.url, reused: pr.reused });
         await save();
       }
       // Each PR was opened before its siblings had URLs; now link them all.
       if (changed.length > 1) {
-        for (const r of changed) await updatePrBody(r, prBody(state, r));
+        for (const r of changed) await updatePrBody(r, prBody(state, r, events));
       }
       state.status = "pr_opened";
     }
     await save();
     await finishTrace(tracer, state, budget);
+    await writeHandoff(state);
     return { state, tracePath: tracer.path, alreadyDone: false };
   } catch (err) {
     state.status = "failed";
@@ -190,6 +196,7 @@ export async function runTicket(opts: RunOptions): Promise<RunResult> {
     state.usage = budget.usage;
     await save();
     await finishTrace(tracer, state, budget);
+    await writeHandoff(state);
     return { state, tracePath: tracer.path, alreadyDone: false };
   }
 }
@@ -243,6 +250,25 @@ async function finishTrace(tracer: Tracer, state: RunState, budget: Budget): Pro
     totalTokens: budget.totalTokens,
     error: state.error,
   });
+}
+
+/**
+ * Writes handoff.md next to state.json, atomically, and returns the trace
+ * it was built from. Never throws: the note is a convenience, and failing
+ * to write it must not change the run's status or hide the real error.
+ */
+async function writeHandoff(state: RunState): Promise<TraceLine[]> {
+  try {
+    const events = await readTrace(state.runId);
+    const file = handoffPath(state.runId);
+    await mkdir(runDir(state.runId), { recursive: true });
+    await writeFile(`${file}.tmp`, handoffNote(state, events));
+    await rename(`${file}.tmp`, file);
+    return events;
+  } catch (err) {
+    console.error(`handoff note not written: ${errorMessage(err)}`);
+    return [];
+  }
 }
 
 /** Removes a previous run's worktrees, branches and records. */

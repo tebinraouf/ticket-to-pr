@@ -15,6 +15,9 @@ export type TraceEvent =
   | { type: "pr"; repo: string; url: string; reused: boolean }
   | { type: "run_finished"; status: string; steps: number; totalTokens: number; error?: string };
 
+/** An event as stored in trace.jsonl. */
+export type TraceLine = TraceEvent & { ts: string; runId: string };
+
 /**
  * Append-only JSONL trace for one run. Every model call, tool call,
  * guardrail hit and gate result lands here, so a run can be audited or
@@ -39,7 +42,8 @@ export class Tracer {
   }
 }
 
-function format(e: TraceEvent): string {
+/** One line per event. Never prints tool or agent output, so it is safe to show outside the machine. */
+export function format(e: TraceEvent): string {
   switch (e.type) {
     case "model_call":
       return `  · step ${e.step}: model ${e.stopReason} (${e.inputTokens}+${e.outputTokens} tokens, ${e.ms}ms)`;

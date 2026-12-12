@@ -1,6 +1,6 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { existsSync } from "node:fs";
-import { readdir, readFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
@@ -8,7 +8,8 @@ import { resolveRepos, runTicket, type RepoInput } from "../agent.js";
 import { t2prHome } from "../config.js";
 import { pickEngine } from "../engine-select.js";
 import { run } from "../exec.js";
-import { loadState, runDir, runIdFor, type RunState } from "../state.js";
+import { loadAllStates, loadState, runDir, runIdFor, type RunState } from "../state.js";
+import { computeStats } from "../stats.js";
 import { parseMarkdownTicket } from "../ticket.js";
 import { PAGE } from "./page.js";
 
@@ -73,7 +74,8 @@ export async function startUi(opts: UiOptions = {}): Promise<UiHandle> {
     }
 
     if (req.method === "GET" && url.pathname === "/api/runs") {
-      return send(res, 200, { runs: await listRuns(active) });
+      const states = await loadAllStates();
+      return send(res, 200, { runs: listRuns(states, active), stats: computeStats(states) });
     }
 
     const m = url.pathname.match(/^\/api\/runs\/([^/]+)(\/diff)?$/);
@@ -164,13 +166,10 @@ interface RunSummary {
   error?: string;
 }
 
-async function listRuns(active: Map<string, unknown>): Promise<RunSummary[]> {
-  const dir = join(t2prHome(), "runs");
-  if (!existsSync(dir)) return [];
+function listRuns(states: RunState[], active: Map<string, unknown>): RunSummary[] {
   const out: RunSummary[] = [];
-  for (const runId of await readdir(dir)) {
-    const s = await safeLoad(runId);
-    if (!s) continue;
+  for (const s of states) {
+    const runId = s.runId;
     out.push({
       runId,
       ticketId: s.ticket.id,

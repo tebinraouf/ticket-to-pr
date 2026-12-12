@@ -1,5 +1,12 @@
 import { git, run, safeEnv } from "./exec.js";
+import { timeline } from "./handoff.js";
 import type { RepoState, RunState } from "./state.js";
+import { issueToTicket } from "./ticket.js";
+import type { TraceLine } from "./trace.js";
+import type { Ticket } from "./types.js";
+
+/** GitHub rejects bodies over 65,536 characters; stay well under. */
+export const PR_BODY_MAX = 60_000;
 
 /**
  * Opens a draft pull request for one repo with the GitHub CLI. Idempotent:
@@ -42,6 +49,14 @@ export async function updatePrBody(repo: RepoState, body: string): Promise<void>
   if (res.code !== 0) throw new Error(`gh pr edit failed in ${repo.name}: ${res.stderr.trim()}`);
 }
 
+/** Reads a GitHub issue as the ticket. `ref` is an issue number in the repo at `cwd`, or an issue URL. */
+export async function loadIssueTicket(ref: string, cwd: string): Promise<Ticket> {
+  if (!/^(\d+|https:\/\/\S+\/issues\/\d+)$/.test(ref)) throw new Error("--issue takes an issue number or an issue URL");
+  const res = await run(["gh", "issue", "view", ref, "--json", "number,title,body,url"], { cwd, env: safeEnv(ghEnv()) });
+  if (res.code !== 0) throw new Error(`gh issue view failed: ${res.stderr.trim() || res.stdout.trim()}`);
+  return issueToTicket(JSON.parse(res.stdout));
+}
+
 /** Only the GitHub tokens gh needs, passed to gh alone, never to repo commands. */
 function ghEnv(): Record<string, string> {
   const env: Record<string, string> = {};
@@ -58,9 +73,11 @@ export function prTitle(state: RunState): string {
 
 /**
  * Description for one repo's PR. With several repos, it lists the sibling
- * PRs so reviewers see the whole change and merge them together.
+ * PRs so reviewers see the whole change and merge them together. The run
+ * timeline is included because the trace itself never leaves the author's
+ * machine; its oldest lines are dropped to keep the body under the limit.
  */
-export function prBody(state: RunState, repo: RepoState): string {
+export function prBody(state: RunState, repo: RepoState, events: TraceLine[]): string {
   const multi = state.repos.length > 1;
   const mine = (name: string) => !multi || name === "has_changes" || name.startsWith(`${repo.name}/`);
   const gates = state.gates
@@ -78,11 +95,11 @@ This ticket changes ${siblings.length + 1} repositories. Review and merge these 
 ${siblings.map((r) => `- ${r.name}: ${r.prUrl ?? "(pending)"}`).join("\n")}
 `
     : "";
-  return `## Summary
+  const body = (runTimeline: string) => `## Summary
 ${state.summary ?? "(no summary)"}
 
 ## Ticket
-${state.ticket.id}: ${state.ticket.title}
+${state.ticket.id}: ${state.ticket.title}${state.ticket.url ? `\nRefs ${state.ticket.url}` : ""}
 ${related}
 ## Gates
 ${gates}
@@ -97,5 +114,12 @@ ${review}${multi ? "\n\n_The review covered the change across all repositories._
 - Tokens: ${tokens ? tokens.toLocaleString("en-US") : "not reported"}
 - Fix attempts: ${state.fixAttempts}
 
+<details><summary>Run timeline</summary>
+
+${runTimeline}
+
+</details>
+
 _Opened as a draft by ticket-to-pr. A human reviews and approves before merge._`;
+  return body(timeline(events, PR_BODY_MAX - 1 - body("").length));
 }

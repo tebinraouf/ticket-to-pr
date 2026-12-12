@@ -8,6 +8,8 @@ export interface Ticket {
   title: string;
   body: string;
   acceptanceCriteria?: string[];
+  /** Where the ticket came from, e.g. a GitHub issue. Linked from the PR. */
+  url?: string;
 }
 
 export type Block =

@@ -47,3 +47,14 @@ export function parseMarkdownTicket(text: string, fallbackId: string): Ticket {
     acceptanceCriteria: criteria.length ? criteria : undefined,
   };
 }
+
+/**
+ * A GitHub issue as a ticket. The id carries the repo name so the same issue
+ * number in two repos gives two runs. Checklist items in the issue body
+ * become acceptance criteria, as in a Markdown ticket.
+ */
+export function issueToTicket(issue: { number: number; title: string; body?: string; url: string }): Ticket {
+  const repo = issue.url.match(/\/([^/]+)\/issues\/\d+/)?.[1] ?? "issue";
+  const parsed = parseMarkdownTicket(`# ${issue.title}\n${issue.body ?? ""}`, `${repo}-${issue.number}`);
+  return { ...parsed, url: issue.url };
+}

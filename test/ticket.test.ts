@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseMarkdownTicket } from "../src/ticket.js";
+import { issueToTicket, parseMarkdownTicket } from "../src/ticket.js";
 import { parseVerdict } from "../src/review.js";
 
 describe("parseMarkdownTicket", () => {
@@ -29,5 +29,20 @@ describe("parseVerdict", () => {
   it("fails closed on anything it cannot parse", () => {
     expect(parseVerdict("looks good to me!").verdict).toBe("request_changes");
     expect(parseVerdict('{"verdict":"ship it"}').verdict).toBe("request_changes");
+  });
+});
+
+describe("issueToTicket", () => {
+  it("names the run after the repo and number, and keeps the link and checklist", () => {
+    const t = issueToTicket({
+      number: 42,
+      title: "Refunds lose a cent",
+      body: "id: EVIL-1\nOdd amounts.\n\n- [ ] Parts add up",
+      url: "https://github.com/acme/payments-api/issues/42",
+    });
+    expect(t.id).toBe("payments-api-42");
+    expect(t.title).toBe("Refunds lose a cent");
+    expect(t.acceptanceCriteria).toEqual(["Parts add up"]);
+    expect(t.url).toBe("https://github.com/acme/payments-api/issues/42");
   });
 });

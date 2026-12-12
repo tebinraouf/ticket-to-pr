@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { t2prHome } from "./config.js";
 import type { GateResult, Message, ReviewVerdict, RunStatus, Ticket, Usage } from "./types.js";
@@ -83,4 +83,20 @@ export async function loadState(runId: string): Promise<RunState | undefined> {
     throw new Error(`run ${runId} was saved by an older version; rerun with --fresh`);
   }
   return state;
+}
+
+/** Every readable run. Old or half-written records are skipped rather than breaking the list. */
+export async function loadAllStates(): Promise<RunState[]> {
+  const dir = join(t2prHome(), "runs");
+  if (!existsSync(dir)) return [];
+  const out: RunState[] = [];
+  for (const runId of await readdir(dir)) {
+    try {
+      const s = await loadState(runId);
+      if (s) out.push(s);
+    } catch {
+      // skipped
+    }
+  }
+  return out;
 }
