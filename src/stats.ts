@@ -13,7 +13,7 @@ export interface Stats {
   avgSteps: number;
   avgFixAttempts: number;
   totalTokens: number;
-  /** Runs whose engine reported no tokens (external agents), so averages exclude them. */
+  /** Runs whose engine reported no tokens (external agents without `json`), so averages exclude them. */
   runsWithoutTokens: number;
   avgTokens: number;
   byEngine: Record<string, { runs: number; delivered: number }>;
