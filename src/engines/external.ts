@@ -40,7 +40,7 @@ export class ExternalAgentEngine implements Engine {
     await tracer.emit({
       type: "external_agent",
       step: state.steps,
-      command: argv[0]!,
+      command: this.name,
       code: res.code,
       timedOut: res.timedOut,
       ms: Date.now() - started,

@@ -73,12 +73,17 @@ export function run(
   });
 }
 
-/** Runs git with a fixed identity so commits work in any environment. */
+/**
+ * Runs git as the person running the tool, so commits carry their name.
+ * Where git has no identity, as on most CI machines, commits use the tool's.
+ */
 export async function git(args: string[], cwd: string): Promise<string> {
-  const res = await run(
-    ["git", "-c", "user.name=ticket-to-pr", "-c", "user.email=ticket-to-pr@users.noreply.github.com", ...args],
-    { cwd, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } },
-  );
+  const env = { ...process.env, GIT_TERMINAL_PROMPT: "0" };
+  const fallback =
+    args[0] === "commit" && (await run(["git", "config", "user.email"], { cwd, env })).code !== 0
+      ? ["-c", "user.name=ticket-to-pr", "-c", "user.email=ticket-to-pr@users.noreply.github.com"]
+      : [];
+  const res = await run(["git", ...fallback, ...args], { cwd, env });
   if (res.code !== 0) {
     throw new Error(`git ${args.join(" ")} failed: ${res.stderr.trim() || res.stdout.trim()}`);
   }
