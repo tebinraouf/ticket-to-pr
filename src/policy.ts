@@ -1,7 +1,12 @@
-import { loadLocalSettings } from "./config.js";
+import { loadLocalSettings, type LocalSettings } from "./config.js";
 import { globToRegExp, GuardrailError } from "./guardrails.js";
 import { loadOutcomes } from "./outcomes.js";
 import { loadAllStates } from "./state.js";
+
+/** Whether `policy.engines` lets this engine run. Without that list, every engine may. */
+export function engineAllowed(engine: string, policy: LocalSettings["policy"]): boolean {
+  return !policy?.engines || policy.engines.some((g) => globToRegExp(g).test(engine));
+}
 
 /**
  * Enforces the limits in `$T2PR_HOME/config.json` before any work starts.
@@ -12,7 +17,7 @@ import { loadAllStates } from "./state.js";
 export async function enforcePolicy(engine: string, runId: string, now = new Date()): Promise<void> {
   const policy = loadLocalSettings().policy;
   if (!policy) return;
-  if (policy.engines && !policy.engines.some((g) => globToRegExp(g).test(engine))) {
+  if (policy.engines && !engineAllowed(engine, policy)) {
     throw new GuardrailError(`policy: engine "${engine}" is not allowed; allowed: ${policy.engines.join(", ")}`);
   }
   if (policy.maxRunsPerDay === undefined && policy.maxTokensPerDay === undefined) return;

@@ -104,7 +104,7 @@ Each value is a dot-separated path into that object. `text` is required and hold
 
 The agent runs in the run folder, which holds one subfolder per repository. It gets the ticket, the rules, each repo's required checks, and on later attempts the feedback from the gates and reviewer. It should print a final `SUMMARY:` line for the PR description.
 
-An outside agent uses its own tools, so the per-call guardrails above do not apply while it works. The harness makes up for that after the fact: the gates still check protected paths, diff size and tests on the result, the branch must not have moved, commits the agent made on its own are squashed into one, and the reviewer still has to approve. Each invocation counts as one step. Choose the engine with `--engine api|external`. Without the flag, `config.json` decides, then an API key in the environment.
+An outside agent uses its own tools, so the per-call guardrails above do not apply while it works. The harness makes up for that after the fact: the gates still check protected paths, diff size and tests on the result, the branch must not have moved, commits the agent made on its own are squashed into one, and the reviewer still has to approve. Each invocation counts as one step. Choose the engine with `--engine api|external`, or let [past results](#several-engines-limits-and-prices) decide with `--engine auto`. Without the flag, `config.json` decides, then an API key in the environment.
 
 ## Continuing a run
 
@@ -138,6 +138,7 @@ A dry run stays local when continued.
 ```
 
 - `agents` names more CLIs. Use one with `--engine first`, or compare them with `npm run eval -- --engine first,second`.
+- `t2pr run --engine auto` picks from past results: among `external` (if `externalAgent` is set), every entry in `agents`, and `api` (if an API key is set), it takes the engine with the highest share of delivered runs in the ticket's repos. On a tie, the one with more runs wins. An engine needs at least 5 finished runs there to be compared; runs still working or waiting for an answer don't count. If none has enough, the choice is the same as without `--engine`. Engines that `policy` blocks or that aren't fully set up are skipped. The command prints its pick and each engine's numbers.
 - `policy` applies to every repo, and a repo's `.t2pr.json` can't loosen it.
 - `prices` is dollars per million tokens, keyed by the engine name that `t2pr stats` prints. An agent CLI gets a cost only if its [`json` setting](#running-without-an-api-key) says where to find token counts.
 
