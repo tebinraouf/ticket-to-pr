@@ -22,11 +22,22 @@ describe("parseMarkdownTicket", () => {
 });
 
 describe("parseVerdict", () => {
+  it("reads a verdict whose evidence quotes code with braces", () => {
+    const evidence = 'loop.json becomes {failuresInARow: 0, runs: {}} and "}" or "{" alone, {"verdict":"request_changes"}';
+    const reply = JSON.stringify({ verdict: "approve", issues: [], criteria: [{ criterion: "c", met: true, evidence }] });
+    expect(parseVerdict(`Looked at {this}.\n${reply}\nDone.`)).toMatchObject({ verdict: "approve", criteria: [{ met: true, evidence }] });
+  });
+
+  it("does not take a verdict quoted inside another object as the verdict", () => {
+    expect(parseVerdict('{"note": {"verdict":"approve","issues":[]}}').verdict).toBe("request_changes");
+  });
+
   it("reads a JSON verdict, even with surrounding text", () => {
     expect(parseVerdict('Here you go: {"verdict":"approve","issues":[]}')).toEqual({ verdict: "approve", issues: [] });
   });
 
   it("fails closed on anything it cannot parse", () => {
+    expect(parseVerdict('{"verdict":"approve","issues":[').verdict).toBe("request_changes");
     expect(parseVerdict("looks good to me!").verdict).toBe("request_changes");
     expect(parseVerdict('{"verdict":"ship it"}').verdict).toBe("request_changes");
   });
