@@ -87,6 +87,8 @@ export interface LoopDeps {
   pick: (repoPath: string) => { engine: Engine; reviewer: ModelProvider };
   now?: () => Date;
   log?: (line: string) => void;
+  /** Tells a person who may be away from the terminal that the loop needs them. Must not throw. */
+  notify?: (message: string) => Promise<void>;
   verbose?: boolean;
 }
 
@@ -117,6 +119,7 @@ export async function tick(deps: LoopDeps): Promise<TickResult> {
   const pause = async (reason: string): Promise<TickResult> => {
     loop.paused = { reason, at: now().toISOString() };
     await save();
+    await deps.notify?.(`Paused: ${reason}`);
     return { did: "paused", note: reason };
   };
   const active = Object.entries(loop.runs).flatMap(([id, r]) => {
@@ -186,8 +189,10 @@ export async function tick(deps: LoopDeps): Promise<TickResult> {
     if (state.status === "needs_input") {
       r.stage = "question"; // runTicket has posted it on the issue
       await save();
+      const note = `${r.ticket.id}: waiting for an answer: ${state.question}`;
+      await deps.notify?.(note); // before the label: if GitHub is away, this code is not reached again
       await setLabel(r, "needs-answer");
-      return { did: "worked", note: `${r.ticket.id}: waiting for an answer: ${state.question}` };
+      return { did: "worked", note };
     }
     if (state.error) log(`${r.ticket.id}: ${state.error}`);
     // Issues can be public, and errors hold paths and command output, so only names of checks are posted.
