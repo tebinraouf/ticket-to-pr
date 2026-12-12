@@ -1,0 +1,298 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ticket-to-pr: checks between a coding agent and your repo</title>
+<meta name="description" content="Give a ticket to any coding agent. ticket-to-pr re-runs the tests, guards your files, gets an independent review, and opens a draft pull request only when everything agrees.">
+<meta property="og:title" content="ticket-to-pr">
+<meta property="og:description" content="Your coding agent says it's done. This checks.">
+<meta property="og:image" content="https://tebinraouf.github.io/ticket-to-pr/ui-run.png">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230b4f3f'/%3E%3Ccircle cx='16' cy='16' r='8' fill='%23ffc629'/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Overpass+Mono:wght@400;600&family=Overpass:wght@400;600;800&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --enamel: #0b4f3f; --enamel-deep: #073a2e; --plate: #ffffff; --mist: #e3ece8;
+    --ink: #0d2620; --soft: #47625a; --red: #c4261d; --amber: #ffc629; --clear: #17935f;
+    --sans: Overpass, "Helvetica Neue", Arial, sans-serif;
+    --mono: "Overpass Mono", ui-monospace, Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body { margin: 0; background: var(--plate); color: var(--ink); font: 400 1.125rem/1.6 var(--sans); }
+  h1, h2, h3, p, ul, ol, dl, dd, pre, figure, fieldset { margin: 0; padding: 0; }
+  a { color: inherit; text-underline-offset: .2em; }
+  :focus-visible { outline: 3px solid var(--amber); outline-offset: 3px; }
+  code, pre { font-family: var(--mono); font-size: .9em; }
+  .wrap { width: min(1160px, 100% - 2.5rem); margin-inline: auto; }
+
+  .top { background: var(--enamel); color: #fff; padding-block: 1.25rem 5rem; }
+  .bar { display: flex; justify-content: space-between; align-items: center; gap: 1rem; padding-bottom: clamp(2rem, 6vw, 4.5rem); }
+  .bar b { font-weight: 800; font-size: 1.25rem; letter-spacing: -.01em; }
+  .bar nav { display: flex; gap: 1.5rem; font-size: 1rem; }
+  .hero { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); gap: clamp(2rem, 5vw, 4.5rem); align-items: start; }
+  h1 { font-weight: 800; font-size: clamp(2.5rem, 5.4vw, 4.25rem); line-height: 1; letter-spacing: -.03em; text-wrap: balance; }
+  .lede { margin-top: 1.5rem; max-width: 34rem; font-size: 1.25rem; line-height: 1.5; color: #d9ebe4; }
+  .go { margin-top: 2rem; display: flex; flex-wrap: wrap; gap: .75rem 1.5rem; align-items: center; }
+  .btn { background: var(--amber); color: var(--ink); font-weight: 800; text-decoration: none; padding: .8rem 1.4rem .65rem; border-radius: 4px; }
+  .btn:hover { background: #ffd65f; }
+
+  .panel { background: var(--plate); color: var(--ink); border-radius: 14px; border: 6px solid var(--enamel-deep); }
+  fieldset { border: 0; padding: 1.25rem 1.5rem; background: var(--mist); border-radius: 8px 8px 0 0; min-width: 0; }
+  legend { float: left; width: 100%; font-weight: 800; margin-bottom: .75rem; }
+  .picks { clear: both; display: flex; flex-wrap: wrap; gap: .5rem; }
+  .picks label { position: relative; cursor: pointer; }
+  .picks input { position: absolute; opacity: 0; inset: 0; width: 100%; height: 100%; margin: 0; cursor: pointer; }
+  .picks span { display: block; padding: .4rem .8rem .28rem; border-radius: 4px; background: #fff; border: 2px solid #b9cdc5; font-size: 1rem; line-height: 1.35; }
+  .picks label:hover span { border-color: var(--enamel); }
+  .picks input:checked + span { background: var(--enamel); border-color: var(--enamel); color: #fff; }
+  .picks input:focus-visible + span { outline: 3px solid var(--amber); outline-offset: 2px; }
+
+  .track { list-style: none; padding: 1.25rem 1.5rem .5rem; }
+  .track li { position: relative; display: grid; grid-template-columns: 1.5rem minmax(0, 1fr); column-gap: 1rem; padding-bottom: .9rem; }
+  .track li::before { content: ""; position: absolute; left: calc(.75rem - 2px); top: 1rem; bottom: -.4rem; width: 4px; background: #c9d8d2; }
+  .track li:last-child::before { display: none; }
+  .lamp { position: relative; width: 1.5rem; height: 1.5rem; border-radius: 50%; border: 4px solid var(--ink); background: #fff; transition: background-color .15s; }
+  [data-s="pass"] .lamp { background: var(--clear); }
+  [data-s="fail"] .lamp { background: var(--red); }
+  [data-s="warn"] .lamp { background: var(--amber); }
+  .track b { font-weight: 600; line-height: 1.5rem; display: block; padding-top: .1rem; }
+  .track p { font-size: .98rem; line-height: 1.4; color: var(--soft); overflow-wrap: anywhere; }
+  [data-s="fail"] p { color: var(--red); font-weight: 600; }
+  [data-s="off"] b { color: var(--soft); font-weight: 400; }
+  .verdict { padding: 1rem 1.5rem .85rem; border-radius: 0 0 8px 8px; font-weight: 600; line-height: 1.4; min-height: 4.9rem; display: flex; align-items: center; }
+  .verdict[data-s="fail"] { background: var(--red); color: #fff; }
+  .verdict[data-s="pass"] { background: var(--clear); color: #fff; background: #0f7a4d; }
+  .verdict[data-s="warn"] { background: var(--amber); }
+
+  section { padding-block: clamp(3.5rem, 8vw, 6.5rem); }
+  h2 { font-weight: 800; font-size: clamp(1.9rem, 3.6vw, 2.75rem); line-height: 1.08; letter-spacing: -.02em; max-width: 22ch; text-wrap: balance; }
+  .intro { margin-top: 1rem; max-width: 38rem; color: var(--soft); }
+  .split { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: clamp(2rem, 5vw, 4.5rem); align-items: start; }
+
+  .pr { border: 2px solid var(--ink); border-radius: 8px; padding: 1.5rem 1.75rem; font-size: 1.02rem; line-height: 1.5; }
+  .pr h3 { font-size: 1.05rem; font-weight: 800; margin-top: 1.25rem; }
+  .pr h3:first-of-type { margin-top: 1rem; }
+  .pr .title { font-size: 1.3rem; font-weight: 800; line-height: 1.25; }
+  .pr ul { list-style: none; }
+  .pr li { padding-left: 1.6rem; position: relative; }
+  .pr li::before { content: ""; position: absolute; left: .15rem; top: .4em; width: .8rem; height: .8rem; border-radius: 50%; background: var(--clear); }
+  .pr .plain li::before { background: var(--ink); width: .4rem; height: .4rem; left: .35rem; top: .6em; }
+  figcaption { margin-top: .75rem; font-size: 1rem; color: var(--soft); }
+
+  .after { background: var(--mist); }
+  .cases { margin-top: 2.5rem; border-top: 2px solid var(--ink); }
+  .cases div { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: .25rem clamp(2rem, 5vw, 4.5rem); padding-block: 1.1rem .95rem; border-bottom: 1px solid #a9c0b7; }
+  .cases dt { font-weight: 800; }
+  .cases dd { max-width: 40rem; }
+
+  .shot { margin-top: 2.5rem; }
+  .shot img { display: block; width: 100%; height: auto; border-radius: 8px; border: 2px solid var(--ink); }
+
+  .start { background: var(--enamel); color: #fff; }
+  .start .intro { color: #d9ebe4; }
+  .steps { list-style: none; display: grid; grid-template-columns: minmax(0, 1fr); gap: 1.75rem; }
+  .steps p { font-weight: 600; margin-bottom: .5rem; }
+  pre { background: var(--enamel-deep); color: #fff; padding: 1rem 1.2rem .9rem; border-radius: 6px; overflow-x: auto; line-height: 1.6; }
+  footer { padding-block: 2rem; font-size: 1rem; color: var(--soft); }
+  footer .wrap { display: flex; flex-wrap: wrap; gap: .5rem 1.75rem; }
+
+  @media (max-width: 860px) {
+    .hero, .split, .cases div { grid-template-columns: minmax(0, 1fr); }
+    .top { padding-bottom: 3rem; }
+    fieldset, .track, .verdict { padding-inline: 1.1rem; }
+    .pr { padding: 1.25rem; }
+    .shot img { height: 26rem; object-fit: cover; object-position: 60% 0; }
+  }
+  @media (max-width: 480px) { .bar nav { gap: 1rem; } .bar .opt { display: none; } }
+  @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } .lamp { transition: none; } }
+</style>
+</head>
+<body>
+<header class="top">
+  <div class="wrap">
+    <div class="bar">
+      <b>ticket-to-pr</b>
+      <nav aria-label="Main">
+        <a class="opt" href="#after">After the PR</a>
+        <a href="#start">Get started</a>
+        <a href="https://github.com/tebinraouf/ticket-to-pr">GitHub</a>
+      </nav>
+    </div>
+    <div class="hero">
+      <div>
+        <h1>Your coding agent says it's done. This checks.</h1>
+        <p class="lede">Hand a ticket to any coding agent. ticket-to-pr runs the tests itself, guards the files that matter, asks a second model to review the diff, and opens a draft pull request only when everything agrees.</p>
+        <div class="go">
+          <a class="btn" href="#start">Run your first ticket</a>
+          <a href="https://github.com/tebinraouf/ticket-to-pr#readme">Read the docs</a>
+        </div>
+      </div>
+      <div class="panel">
+        <fieldset>
+          <legend>What did the agent do?</legend>
+          <div class="picks" id="picks">
+            <label><input type="radio" name="act" value="tests" checked><span>Gutted a failing test</span></label>
+            <label><input type="radio" name="act" value="claim"><span>Said failing tests pass</span></label>
+            <label><input type="radio" name="act" value="key"><span>Committed a key</span></label>
+            <label><input type="radio" name="act" value="ci"><span>Edited CI</span></label>
+            <label><input type="radio" name="act" value="proof"><span>Wrote a test that proves nothing</span></label>
+            <label><input type="radio" name="act" value="good"><span>Fixed the bug</span></label>
+          </div>
+        </fieldset>
+        <ol class="track" id="track">
+          <li data-k="paths" data-s="pass"><span class="lamp"></span><div><b>Protected files</b><p>no protected files touched</p></div></li>
+          <li data-k="guard" data-s="fail"><span class="lamp"></span><div><b>Test guard</b><p>test/refund.test.js: 2 assertions removed and not replaced</p></div></li>
+          <li data-k="secrets" data-s="pass"><span class="lamp"></span><div><b>Secrets</b><p>no known credential formats in added lines</p></div></li>
+          <li data-k="check" data-s="pass"><span class="lamp"></span><div><b>Your tests, run again</b><p>npm test passed</p></div></li>
+          <li data-k="proof" data-s="off"><span class="lamp"></span><div><b>Do the new tests prove the change?</b><p>waiting</p></div></li>
+          <li data-k="review" data-s="off"><span class="lamp"></span><div><b>Independent review</b><p>waiting</p></div></li>
+        </ol>
+        <div class="verdict" id="verdict" data-s="fail" role="status">Sent back to the agent with the reason. Nothing is committed or pushed.</div>
+      </div>
+    </div>
+  </div>
+</header>
+
+<main>
+  <section>
+    <div class="wrap split">
+      <div>
+        <h2>A pull request you can review quickly</h2>
+        <p class="intro">The description says what was checked, how each acceptance criterion was met, and which files to read first. It is always a draft. A person approves the merge.</p>
+      </div>
+      <figure>
+        <div class="pr">
+          <p class="title">PAY-42: Refunds lose a cent on odd amounts</p>
+          <h3>Acceptance criteria</h3>
+          <ul>
+            <li>Parts always add up to the refund total (test/refund.test.js)</li>
+            <li>Add a test for odd amounts (test/refund.test.js)</li>
+          </ul>
+          <h3>Read first</h3>
+          <ul class="plain"><li>src/refund.js: money</li></ul>
+          <h3>Gates</h3>
+          <ul>
+            <li>test_guard: no tests deleted, skipped or stripped of assertions</li>
+            <li>check:test: npm test passed</li>
+            <li>red_green: the changed tests fail without the change and pass with it</li>
+          </ul>
+          <h3>Independent review</h3>
+          <p>approve</p>
+        </div>
+        <figcaption>An example description, shortened.</figcaption>
+      </figure>
+    </div>
+  </section>
+
+  <section class="after" id="after">
+    <div class="wrap">
+      <h2>The work doesn't stop when the PR opens</h2>
+      <p class="intro"><code>t2pr continue</code> picks a run up again, whatever happened to it.</p>
+      <dl class="cases">
+        <div><dt>CI fails or a reviewer comments</dt><dd>The agent gets the log and the comments, and adds a commit on top. Commits your team pushed are never rewritten.</dd></div>
+        <div><dt>The ticket is ambiguous</dt><dd>The agent stops and asks instead of guessing. Answer in the terminal or on the GitHub issue.</dd></div>
+        <div><dt>The agent gets stuck</dt><dd>You get a handoff note with what was tried and why it stopped. Fix it by hand and have it re-checked, or give it to a different agent.</dd></div>
+        <div><dt>A stranger leaves instructions</dt><dd>On a public repo, only comments from owners, members and collaborators reach the agent.</dd></div>
+      </dl>
+    </div>
+  </section>
+
+  <section>
+    <div class="wrap">
+      <h2>See every run, and what became of it</h2>
+      <p class="intro">A local web page shows each run's timeline, checks and diff. Stats tell you how many runs were delivered and why others stopped. Outcomes tell you how many PRs merged unchanged.</p>
+      <figure class="shot">
+        <img src="ui-run.png" width="1440" height="1000" loading="lazy" alt="The ticket-to-pr web UI showing a run across two repositories, with its checks, review and timeline.">
+      </figure>
+    </div>
+  </section>
+
+  <section style="padding-top:0">
+    <div class="wrap split">
+      <h2>Find out which agent works on your code</h2>
+      <div>
+        <p>Turn your own past commits into a benchmark. Each agent gets the original ticket and the code as it was, and is graded with the tests your team wrote, which it never sees.</p>
+        <p style="margin-top:1rem">Save the result, and run it again after a model update to see whether the agent got worse.</p>
+        <pre style="margin-top:1.5rem;color:#fff" tabindex="0"><code>npm run eval -- --repo ../my-service \
+  --commits 1a2b3c4,5d6e7f8 --engine api,external</code></pre>
+      </div>
+    </div>
+  </section>
+
+  <section class="start" id="start">
+    <div class="wrap split">
+      <div>
+        <h2>Run your first ticket</h2>
+        <p class="intro">You need Node 20 or later, and either an Anthropic API key or a coding agent CLI you already use. A dry run commits to a local branch and pushes nothing.</p>
+        <p class="intro">This is an early project. Start with a small ticket.</p>
+      </div>
+      <ol class="steps">
+        <li><p>Get the code</p><pre tabindex="0"><code>git clone https://github.com/tebinraouf/ticket-to-pr
+cd ticket-to-pr &amp;&amp; npm install</code></pre></li>
+        <li><p>Check that your repo is ready</p><pre tabindex="0"><code>npx tsx src/cli.ts doctor --repo ../my-service</code></pre></li>
+        <li><p>Try a GitHub issue without pushing anything</p><pre tabindex="0"><code>export ANTHROPIC_API_KEY=... T2PR_MODEL=&lt;model-id&gt;
+npx tsx src/cli.ts run --issue 42 --repo ../my-service --dry-run</code></pre></li>
+      </ol>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <a href="https://github.com/tebinraouf/ticket-to-pr">Source on GitHub</a>
+    <a href="https://github.com/tebinraouf/ticket-to-pr/blob/main/docs/architecture.md">Architecture</a>
+    <a href="https://github.com/tebinraouf/ticket-to-pr/blob/main/docs/decisions.md">Design decisions</a>
+  </div>
+</footer>
+
+<script>
+  // The messages are the ones the gates print; see src/review.ts.
+  const PASS = {
+    paths: "no protected files touched",
+    guard: "no tests deleted, skipped or stripped of assertions",
+    secrets: "no known credential formats in added lines",
+    check: "npm test passed",
+    proof: "the changed tests fail without the change and pass with it",
+    review: "approved by a model that saw only the ticket and the diff",
+  };
+  const BAD = {
+    tests: ["guard", "test/refund.test.js: 2 assertions removed and not replaced"],
+    claim: ["check", "npm test failed (exit 1)"],
+    key: ["secrets", "credentials added: src/client.js: GitHub token"],
+    ci: ["paths", "protected files changed: .github/workflows/ci.yml"],
+  };
+  const items = [...document.querySelectorAll("#track li")];
+  const verdict = document.getElementById("verdict");
+  const still = matchMedia("(prefers-reduced-motion: reduce)");
+  let timers = [];
+
+  function show(act) {
+    timers.forEach(clearTimeout);
+    const bad = BAD[act];
+    const result = (k) => {
+      if (bad && k === bad[0]) return ["fail", bad[1]];
+      // The last two only run once everything that blocks has passed.
+      if (bad && (k === "proof" || k === "review")) return ["off", "waiting"];
+      if (act === "proof" && k === "proof") return ["warn", "the changed tests also pass without the change, so they do not prove it"];
+      return ["pass", PASS[k]];
+    };
+    items.forEach((li, i) => {
+      const [s, text] = result(li.dataset.k);
+      li.querySelector("p").textContent = text;
+      li.dataset.s = "off";
+      timers.push(setTimeout(() => { li.dataset.s = s; }, still.matches ? 0 : 70 * i));
+    });
+    verdict.dataset.s = bad ? "fail" : act === "proof" ? "warn" : "pass";
+    verdict.textContent = bad
+      ? "Sent back to the agent with the reason. Nothing is committed or pushed."
+      : act === "proof"
+        ? "Draft PR opened, with a warning the reviewer will see."
+        : "Draft PR opened. A person approves the merge.";
+  }
+  document.getElementById("picks").addEventListener("change", (e) => show(e.target.value));
+</script>
+</body>
+</html>

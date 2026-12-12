@@ -1,5 +1,7 @@
 # ticket-to-pr
 
+[Website](https://tebinraouf.github.io/ticket-to-pr/)
+
 A coding agent that takes a ticket and opens a draft pull request. The model writes the code. The harness around it decides whether that code is allowed to leave the machine.
 
 Most of the code here handles what happens after the model says it is done: re-running the tests yourself, reviewing the diff with a second model that never saw the first one's reasoning, refusing writes to files the agent should never touch, and keeping enough state that a crash halfway through costs nothing.
