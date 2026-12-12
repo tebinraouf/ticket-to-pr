@@ -29,6 +29,84 @@ describe("evidence from the diff", () => {
     expect(readingOrder(files, globs)[0]).toContain("src/auth.js: access control");
   });
 
+  describe("reading order", () => {
+    // A changed test keeps "no test changed with it" from listing every file.
+    const order = (...diffs: string[]) => readingOrder(splitDiff(diffs.join("") + diff("test/a.test.js", "+x")), globs);
+
+    it("never lists documentation, even when it is large or deleted", () => {
+      for (const file of ["README.md", "docs/auth.mdx", "notes.txt", "docs/signing.rst"]) {
+        expect(order(diff(file, "+Sign the token and hash the password.\n".repeat(90)))).toEqual([]);
+        expect(readingOrder(splitDiff(diff(file, "-x", "deleted file mode 100644\n")), globs)).toEqual([]);
+      }
+    });
+
+    it("does not list the code from PR #1 that was called cryptography", () => {
+      const body = [
+        " /**",
+        "+ * In a follow-up, protected_paths, test_guard and no_secrets look only at",
+        "+ * what changed since it started.",
+        "  */",
+        "-    const secrets = addedSecrets(fileDiffs);",
+        "+    const secrets = addedSecrets(ownDiffs);",
+      ].join("\n");
+      expect(order(diff("src/review.ts", body))).toEqual([]);
+    });
+
+    it("ignores risky words inside other words", () => {
+      for (const word of ["design", "assign", "author", "display", "payload", "signal", "Object.assign", "reDesign", "cryptic"]) {
+        expect(order(diff("src/a.js", `+const x = ${word};`)), word).toEqual([]);
+      }
+      expect(order(diff("src/design/author-display.js", "+x"))).toEqual([]);
+    });
+
+    it.each([
+      ["signToken(x)", "access control, cryptography or secrets"],
+      ["jwt.sign(payload)", "access control, cryptography or secrets"],
+      ["CLIENT_SECRET", "cryptography or secrets"],
+      ["bcrypt.compare(a, b)", "cryptography or secrets"],
+      ["row.session_id", "access control"],
+      ["parseJWTHeader(x)", "access control"],
+      ["parseJWTs(x)", "access control"],
+      ["OAuth2Client", "access control"],
+      ["isUnauthorized", "access control"],
+      ["const refund = paid - used", "money"],
+      ["refundTotal", "money"],
+      ["runMigrations()", "data migration"],
+    ])("lists a file that adds %s", (code, why) => {
+      expect(order(diff("src/a.js", `+${code};`))).toEqual([`src/a.js: ${why}`]);
+    });
+
+    it("lists risky paths", () => {
+      expect(order(diff("src/auth.js", "+x"))).toEqual(["src/auth.js: access control"]);
+      expect(order(diff("db/001_init.sql", "+x"))).toEqual(["db/001_init.sql: data migration"]);
+      expect(order(diff("src/secrets.ts", "+x"))).toEqual(["src/secrets.ts: cryptography or secrets"]);
+    });
+
+    it("ignores comments", () => {
+      expect(order(diff("src/a.js", "+// hash the password\n+x(); // sign it\n+/* refund\n+   token */"))).toEqual([]);
+      expect(order(diff("src/a.js", " /*\n+  refund the token\n  */"))).toEqual([]);
+      expect(order(diff("src/a.js", "+ * refund the token\n+ */"))).toEqual([]);
+      expect(order(diff("src/a.py", "+# hash the password\n+x()  # sign it"))).toEqual([]);
+    });
+
+    it.each([
+      ["src/a.js", '+get("https://a.test", token);'],
+      ["src/a.js", '+glob("src/**/*.ts"); refund();'],
+      ["src/a.js", "+/* why */ refund();"],
+      ["src/a.js", "+/** new first line\n  * old */\n+refund();"],
+      ["src/a.js", "+/** comment cut off by the hunk\n@@ -90 +90 @@\n+refund();"],
+      ["src/a.js", "+  #token = 1;"],
+      ["src/a.py", '+x("# not a comment", token)'],
+    ])("still sees code next to comments and comment-like strings: %s %j", (file, body) => {
+      expect(order(diff(file, body))).toHaveLength(1);
+    });
+
+    it("still lists deleted files and large changes", () => {
+      expect(order(diff("src/a.js", "-x", "deleted file mode 100644\n"))).toEqual(["src/a.js: file deleted"]);
+      expect(order(diff("src/a.js", "+x\n".repeat(81).trimEnd()))).toEqual(["src/a.js: 81 changed lines"]);
+    });
+  });
+
   it("finds credentials on added lines only, and never repeats them", () => {
     const key = "AKIA" + "ABCDEFGHIJKLMNOP"; // split so scanners skip this file
     expect(addedSecrets(splitDiff(diff("src/a.js", `+const k = "${key}";`)))).toEqual(["src/a.js: AWS access key"]);

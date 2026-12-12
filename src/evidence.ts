@@ -6,6 +6,8 @@ export interface FileDiff {
   added: string[];
   removed: string[];
   deleted: boolean;
+  /** The new side of each hunk, unchanged lines included, so a comment opened on one of those is still seen. */
+  hunks: { text: string; added: boolean }[][];
 }
 
 /** Splits `git diff` output per file. Paths come from the "+++ b/" and "--- a/" headers. */
@@ -15,19 +17,23 @@ export function splitDiff(diff: string): FileDiff[] {
   let inHunk = false;
   for (const line of diff.split("\n")) {
     if (line.startsWith("diff --git ")) {
-      cur = { file: line.replace(/^diff --git a\/.* b\//, ""), added: [], removed: [], deleted: false };
+      cur = { file: line.replace(/^diff --git a\/.* b\//, ""), added: [], removed: [], deleted: false, hunks: [] };
       out.push(cur);
       inHunk = false;
     } else if (!cur) {
       continue;
     } else if (line.startsWith("@@")) {
       inHunk = true;
+      cur.hunks.push([]);
     } else if (!inHunk) {
       if (line.startsWith("deleted file mode")) cur.deleted = true;
     } else if (line.startsWith("+")) {
       cur.added.push(line.slice(1));
+      cur.hunks.at(-1)!.push({ text: line.slice(1), added: true });
     } else if (line.startsWith("-")) {
       cur.removed.push(line.slice(1));
+    } else if (line.startsWith(" ")) {
+      cur.hunks.at(-1)!.push({ text: line.slice(1), added: false });
     }
   }
   return out;
@@ -68,13 +74,59 @@ export function dependencyChanges(files: FileDiff[]): string[] {
   return files.filter((f) => MANIFESTS.test(f.file) && f.added.length > 0).map((f) => f.file);
 }
 
-const RISKY: [RegExp, string][] = [
-  [/auth|login|session|token|password|permission|acl|oauth|jwt/i, "access control"],
-  [/pay|billing|invoice|refund|money|price|ledger|charge/i, "money"],
-  [/migrat|schema|\.sql$/i, "data migration"],
-  [/crypt|secret|sign|hash/i, "cryptography or secrets"],
-  [/deploy|infra|docker|terraform|k8s|helm/i, "deployment"],
+const DOCS = /\.(?:mdx?|txt|rst)$/i;
+
+/**
+ * Whole words only, tested after splitWords, so "sign" matches signToken but
+ * not design. The optional third pattern is tested on the path alone.
+ */
+const RISKY: [RegExp, string, RegExp?][] = [
+  [
+    /\b(?:o?auth[nz]?|(?:un|re|de)?(?:authenticat|authori[sz])(?:e[ds]?|ing|ions?|ors?|ers?)|log[io]ns?|signin|sessions?|tokens?|passwords?|permissions?|acls?|jwts?)\d*\b/i,
+    "access control",
+  ],
+  [
+    /\b(?:(?:re|pre)?pay(?:s|ing|ments?|ers?|ees?|outs?|able|roll|pal)?|billing|invoic(?:e[ds]?|ing)|refund(?:s|ed|ing|able)?|money|pric(?:e[ds]?|ing)|ledgers?|(?:re|sur)?charg(?:e[ds]?|ing|ebacks?))\d*\b/i,
+    "money",
+  ],
+  [/\b(?:migrat(?:e[ds]?|ing|ions?|ors?)|schemas?|schemata)\d*\b/i, "data migration", /\.sql$/i],
+  // "secrets" counts in a path only: in code it is as often a list of scan results as a credential.
+  [
+    /\b(?:\w*crypt(?!ic\b)\w*|secret|(?:un|pre|co)?sign(?:s|ed|ers?|ing|atures?)?|(?:re)?hash(?:e[ds]|ers?|ing)?)\d*\b/i,
+    "cryptography or secrets",
+    /\bsecrets\b/i,
+  ],
+  [/\b(?:(?:re|un)?deploy(?:s|ed|ers?|ing|ments?)?|infra(?:structure)?|docker\w*|terraform|k8s|helm)\d*\b/i, "deployment"],
 ];
+
+/** Puts spaces between the words of camelCase and snake_case names. "JWTs" stays one word. */
+function splitWords(text: string): string {
+  return text.replace(/[a-z0-9](?=[A-Z])|[A-Z](?=[A-Z](?!s\b)[a-z])/g, "$& ").replace(/_/g, " ");
+}
+
+const SLASH_FILES = /\.(?:[cm]?[jt]sx?|java|kts?|go|rs|[ch]|cc|cpp|hpp|cs|swift|php|scala|dart|groovy|gradle|s?css|less|vue|svelte|html?|proto|sol|prisma)$/i;
+const HASH_FILES = /(?:\.(?:pyi?|rb|sh|bash|zsh|ya?ml|toml|tf|hcl|exs?|r|pl)|(?:^|\/)(?:Dockerfile|Makefile)[^/]*)$/i;
+// Both match strings first, so "/*" or "#" inside a string does not hide the code after it.
+const SLASH_COMMENT = /"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\[^]|[^`\\])*`|(?<![:\\])(?:\/\*[^]*?(?:\*\/|$)|\/\/.*)|<!--[^]*?(?:-->|$)/g;
+const HASH_COMMENT = /"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|(?<!\S)#.*/g;
+/** A hunk that starts with " * text" lines starts inside a block comment. */
+const COMMENT_TAIL = /^(?:[ \t]*\*(?:[ \t/].*)?(?:\n|$))+/;
+
+/**
+ * The added lines without their comments. A file type not listed above keeps
+ * its comments: a file listed for no reason beats a risky one left out.
+ */
+function addedCode(f: FileDiff): string[] {
+  const slash = SLASH_FILES.test(f.file);
+  if (!slash && !HASH_FILES.test(f.file)) return f.added;
+  const blank = (comment: string) => comment.replace(/./g, " ");
+  return f.hunks.flatMap((hunk) => {
+    let text = hunk.map((l) => l.text).join("\n");
+    if (slash) text = text.replace(COMMENT_TAIL, blank);
+    text = text.replace(slash ? SLASH_COMMENT : HASH_COMMENT, (m) => (/^["'`]/.test(m) ? m : blank(m)));
+    return text.split("\n").filter((_, i) => hunk[i]?.added);
+  });
+}
 
 /**
  * Where a human should look first. Review time is the scarce thing, so the
@@ -84,9 +136,11 @@ const RISKY: [RegExp, string][] = [
 export function readingOrder(files: FileDiff[], testGlobs: string[]): string[] {
   const testsChanged = files.some((f) => isTestFile(f.file, testGlobs) && f.added.length > 0);
   return files
-    .filter((f) => !isTestFile(f.file, testGlobs))
+    .filter((f) => !isTestFile(f.file, testGlobs) && !DOCS.test(f.file))
     .map((f) => {
-      const reasons = RISKY.filter(([re]) => re.test(f.file) || f.added.some((l) => re.test(l))).map(([, why]) => why);
+      const path = splitWords(f.file);
+      const text = [path, ...addedCode(f).map(splitWords)].join("\n");
+      const reasons = RISKY.filter(([words, , inPath]) => words.test(text) || inPath?.test(path)).map(([, why]) => why);
       const size = f.added.length + f.removed.length;
       if (size > 80) reasons.push(`${size} changed lines`);
       if (!testsChanged) reasons.push("no test changed with it");
