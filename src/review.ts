@@ -16,6 +16,10 @@ import type { GateResult, ModelProvider, ReviewVerdict, Ticket, Usage } from "./
  *
  * With several repos, each changed repo gets its own gates, named
  * `<repo>/<gate>`. A repo the ticket did not touch is skipped.
+ *
+ * In a follow-up, protected_paths, test_guard and no_secrets look only at
+ * what changed since it started, so the agent is not blamed for commits
+ * people pushed to the PR. The other gates judge the whole change.
  */
 export async function runGates(repos: RepoHandle[]): Promise<GateResult[]> {
   const multi = repos.length > 1;
@@ -32,12 +36,12 @@ export async function runGates(repos: RepoHandle[]): Promise<GateResult[]> {
     },
   ];
 
-  for (const { repo, files } of touched) {
-    const { ws, config } = repo;
+  for (const { repo } of touched) {
+    const { ws, config, parentSha } = repo;
     const p = multi ? `${ws.name}/` : "";
 
     const blocked: string[] = [];
-    for (const file of files) {
+    for (const file of await ws.changedFiles(parentSha)) {
       try {
         assertWritable(file, config.writeDenylist);
       } catch (err) {
@@ -48,12 +52,14 @@ export async function runGates(repos: RepoHandle[]): Promise<GateResult[]> {
     results.push({
       name: `${p}protected_paths`,
       passed: blocked.length === 0,
-      detail: blocked.length ? `protected files changed: ${blocked.join(", ")}` : "no protected files touched",
+      // Name the commit: restoring the base version would undo what people pushed.
+      detail: blocked.length
+        ? `protected files changed: ${blocked.join(", ")}${parentSha ? `. Restore them from commit ${parentSha}.` : ""}`
+        : "no protected files touched",
     });
 
-    const diff = await ws.diff();
-    const fileDiffs = splitDiff(diff);
-    const tampering = testTampering(fileDiffs, config.testGlobs);
+    const ownDiffs = splitDiff(await ws.diff(parentSha));
+    const tampering = testTampering(ownDiffs, config.testGlobs);
     results.push({
       name: `${p}test_guard`,
       passed: tampering.length === 0,
@@ -61,13 +67,14 @@ export async function runGates(repos: RepoHandle[]): Promise<GateResult[]> {
         ? `tests were weakened: ${tampering.join("; ")}. Restore them and fix the code instead.`
         : "no tests deleted, skipped or stripped of assertions",
     });
-    const secrets = addedSecrets(fileDiffs);
+    const secrets = addedSecrets(ownDiffs);
     results.push({
       name: `${p}no_secrets`,
       passed: secrets.length === 0,
       detail: secrets.length ? `credentials added: ${secrets.join(", ")}` : "no known credential formats in added lines",
     });
-    const manifests = dependencyChanges(fileDiffs);
+    const diff = await ws.diff();
+    const manifests = dependencyChanges(splitDiff(diff));
     if (manifests.length) {
       results.push({ name: `${p}dependencies`, passed: false, advisory: true, detail: `dependency manifest changed: ${manifests.join(", ")}` });
     }

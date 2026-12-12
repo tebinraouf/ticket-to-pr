@@ -96,7 +96,7 @@ An outside agent uses its own tools, so the per-call guardrails above do not app
 
 `t2pr continue <run-id>` picks a finished run up again, with a fresh budget:
 
-- **After the PR is open**, it collects failing CI checks (with their logs), review comments, and replies on the source issue, and hands them to the agent. The result is a new commit on top of the PR. Commits people pushed are pulled in first and never rewritten. Only comments from owners, members and collaborators count, so a stranger on a public repo can't steer the agent.
+- **After the PR is open**, it collects failing CI checks (with their logs), review comments, and replies on the source issue, and hands them to the agent. The result is a new commit on top of the PR. Commits people pushed are pulled in first and never rewritten. The protected path, test and secret gates judge only what changed since the follow-up started; the other gates and the review still cover the whole change. Only comments from owners, members and collaborators count, so a stranger on a public repo can't steer the agent.
 - **When the agent asked a question** (status `needs_input`), answer with `--message "..."` or by replying on the issue.
 - **When the gates failed**, fix the worktree by hand and continue to have it re-checked, or give a hint with `--message`.
 - **To switch engines**, add `--engine`. The new engine starts from the existing worktree.
