@@ -48,6 +48,8 @@ export interface CompletionResponse {
 
 export interface ModelProvider {
   readonly name: string;
+  /** The model behind it, when known. */
+  readonly model?: string;
   complete(req: CompletionRequest): Promise<CompletionResponse>;
 }
 

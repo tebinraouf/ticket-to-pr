@@ -68,9 +68,11 @@ function sumAt(root: unknown, paths: string[] = []): number {
  */
 export class ExternalCliProvider implements ModelProvider {
   readonly name: string;
+  readonly model?: string;
 
   constructor(private readonly cmd: ExternalCommand) {
     this.name = `external:${basename(cmd.command[0] ?? "?")}`;
+    this.model = cmd.model;
   }
 
   async complete(req: CompletionRequest): Promise<CompletionResponse> {

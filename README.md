@@ -23,7 +23,7 @@ The engine is the part that writes code. It can be the built-in tool loop on a m
    It also refuses changes that delete, skip or strip assertions from tests. Two advisory results never block but appear in the PR: whether the changed tests fail without the change, and whether a dependency manifest changed.
 5. If the gates pass, a separate review pass reads only the ticket and the diff and returns approve or request changes.
 6. Any failure goes back to the agent as feedback, up to a configured number of attempts.
-7. On success it commits and opens a draft PR. A person still approves the merge.
+7. On success it commits and opens a draft PR. A person still approves the merge, unless you let the [loop](#the-loop) merge low-risk changes.
 
 ## UI
 
@@ -142,6 +142,46 @@ A dry run stays local when continued.
 - `policy` applies to every repo, and a repo's `.t2pr.json` can't loosen it.
 - `prices` is dollars per million tokens, keyed by the engine name that `t2pr stats` prints. An agent CLI gets a cost only if its [`json` setting](#running-without-an-api-key) says where to find token counts.
 
+## The loop
+
+`t2pr loop` keeps taking GitHub issues and turning them into merged changes until you stop it. It runs on your machine, one ticket at a time, each from the latest base branch on GitHub. Set it up in `$T2PR_HOME/config.json`:
+
+```json
+{
+  "loop": {
+    "repos": [
+      {
+        "path": "/code/ledger",
+        "autoMerge": false,
+        "alwaysAsk": ["src/auth/**"],
+        "deployCheck": { "url": "https://ledger.example.com/health" }
+      }
+    ],
+    "hours": { "from": "22:00", "to": "07:00" }
+  }
+}
+```
+
+Label an issue `agent` to queue it. `priority` puts it first; otherwise the oldest goes first. The loop creates its labels when it starts, and moves each issue through `agent-working`, then `agent-review`, `needs-answer` or `agent-failed`. It only takes issues opened by people with access to the repo, because an author can change the text after you labelled it.
+
+Each step does the most urgent thing first:
+
+1. **Merged PRs.** It waits for CI on the base branch and for `deployCheck`, a `command` or a `url` that must succeed within an hour. Then it closes the issue.
+2. **Open PRs.** New review comments and CI failures go back to the agent, at most twice. If the base branch moved, it is merged into the PR and everything is checked again. Conflicts are left to you.
+3. **Questions.** The agent's question is posted on the issue, and your reply there brings the ticket back.
+4. **New tickets**, only within `hours`, while fewer than three PRs are waiting for you and the `policy` limits allow it.
+
+It pauses when two tickets in a row fail, when CI on the base branch is red, or when a merge breaks CI or the deploy check. If the loop made that merge, it also opens a draft PR that reverts it. `t2pr loop status` shows why it paused, and `t2pr loop resume` lets it go on.
+
+### Merging without you
+
+Off unless a repo sets `"autoMerge": true`, and even then only after you have merged or closed 10 of the loop's PRs in that repo. Until then it records what it would have done, and `t2pr loop status` shows that next to what you did. A PR merges on its own only if all of this holds:
+
+- CI is green, every gate passed, including the advisory ones, and a changed test fails without the change.
+- The reviewer approved it and confirmed every acceptance criterion. A ticket without criteria always waits for you.
+- The author and the reviewer are different models. For agent CLIs, say which with `"model"` next to `"command"`; unknown counts as the same.
+- It changes at most 150 lines in one repo, nothing on the `alwaysAsk` list, and no path or line, comments included, that mentions access control, money, migrations, secrets or deployment.
+
 ## Running unattended
 
 [docs/examples/ticket-to-pr.yml](docs/examples/ticket-to-pr.yml) is a GitHub Actions workflow that runs an issue when someone labels it `agent`. Each job starts empty, so `continue`, `stats` and daily limits don't carry over between jobs.
@@ -256,6 +296,7 @@ The unit tests use a scripted model and a fake agent CLI, so they run offline an
 ```
 src/
   agent.ts       the run: repos, engine, gates, review, fix attempts, commits, PRs
+  loop.ts        issues to merged changes, one at a time; merge.ts decides what may merge
   engines/       tool loop on a model API, or an outside agent CLI
   tools/         tools the model can call
   guardrails.ts  budgets, path denylist, command allow list

@@ -17,9 +17,11 @@ import type { Engine, EngineContext } from "./types.js";
  */
 export class ExternalAgentEngine implements Engine {
   readonly name: string;
+  readonly model?: string;
 
   constructor(private readonly cmd: ExternalCommand, label = basename(cmd.command[0] ?? "?")) {
     this.name = `external:${label}`;
+    this.model = cmd.model;
   }
 
   async implement(ctx: EngineContext, feedback?: string[]): Promise<{ summary: string; question?: string }> {

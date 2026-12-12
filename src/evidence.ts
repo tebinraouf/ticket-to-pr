@@ -129,6 +129,19 @@ function addedCode(f: FileDiff): string[] {
 }
 
 /**
+ * The same risks on every changed line and path, comments, tests and removed
+ * lines included. For deciding what may merge without a person, where a
+ * false alarm costs a look and a miss costs far more.
+ */
+export function riskyAnywhere(files: FileDiff[]): string[] {
+  return files.flatMap((f) => {
+    const path = splitWords(f.file);
+    const text = [path, ...[...f.added, ...f.removed].map(splitWords)].join("\n");
+    return RISKY.filter(([words, , inPath]) => words.test(text) || inPath?.test(path)).map(([, why]) => `${f.file}: ${why}`);
+  });
+}
+
+/**
  * Where a human should look first. Review time is the scarce thing, so the
  * PR says which files carry the most risk and why, instead of leaving the
  * reader to start at the top of the diff.

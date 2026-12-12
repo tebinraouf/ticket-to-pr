@@ -94,7 +94,7 @@ describe("prBody", () => {
     expect(body).toContain("fix attempt 4999");
     expect(body).not.toContain("fix attempt 4800:");
     expect(body).toContain("of 5000 events");
-    expect(body.trimEnd().endsWith("approves before merge._")).toBe(true);
+    expect(body.trimEnd().endsWith("merge low-risk changes here._")).toBe(true);
   });
 });
 

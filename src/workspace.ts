@@ -38,8 +38,10 @@ export class Workspace {
     branch: string;
     baseBranch: string;
     baseSha?: string;
+    /** Where a new branch starts, when not at the local base branch. */
+    startPoint?: string;
   }): Promise<Workspace> {
-    const { repoRoot, worktreeDir, branch, baseBranch } = opts;
+    const { repoRoot, worktreeDir, branch, baseBranch, startPoint = baseBranch } = opts;
     const name = opts.name ?? "repo";
     if (!existsSync(join(worktreeDir, ".git"))) {
       await mkdir(dirname(worktreeDir), { recursive: true });
@@ -47,10 +49,10 @@ export class Workspace {
       if (branches.trim()) {
         await git(["worktree", "add", worktreeDir, branch], repoRoot);
       } else {
-        await git(["worktree", "add", "-b", branch, worktreeDir, baseBranch], repoRoot);
+        await git(["worktree", "add", "-b", branch, worktreeDir, startPoint], repoRoot);
       }
     }
-    const baseSha = opts.baseSha ?? (await git(["rev-parse", baseBranch], repoRoot)).trim();
+    const baseSha = opts.baseSha ?? (await git(["rev-parse", startPoint], repoRoot)).trim();
     return new Workspace(name, worktreeDir, branch, baseSha);
   }
 
@@ -125,16 +127,29 @@ export class Workspace {
    * Brings in commits people pushed to the PR. Returns the PR's head and the
    * commit to measure the change against, which moves if they merged the
    * base branch in. Fast-forward only: a rewritten branch needs a person.
+   * With `mergeBase`, also merges the latest base branch in, and the head is
+   * that merge commit. Conflicts are left for a person.
    */
-  async pull(baseBranch: string): Promise<{ head: string; baseSha: string }> {
+  async pull(baseBranch: string, mergeBase = false): Promise<{ head: string; baseSha: string }> {
     await git(["fetch", "origin", this.branch], this.root);
     await git(["merge", "--ff-only", "FETCH_HEAD"], this.root);
     // Not HEAD: an agent may have left unpushed commits there, and the gates
     // take everything up to this commit as already on the PR.
     const head = (await git(["rev-parse", "FETCH_HEAD"], this.root)).trim();
     await git(["fetch", "origin", baseBranch], this.root);
+    if (mergeBase) {
+      if ((await git(["rev-parse", "HEAD"], this.root)).trim() !== head) {
+        throw new Error(`${this.name} has commits that are not on the PR; push or drop them before merging ${baseBranch} in`);
+      }
+      try {
+        await git(["merge", "--no-edit", "FETCH_HEAD"], this.root);
+      } catch {
+        await git(["merge", "--abort"], this.root).catch(() => undefined);
+        throw new Error(`${this.branch} conflicts with ${baseBranch}; merge ${baseBranch} into it by hand`);
+      }
+    }
     const baseSha = (await git(["merge-base", "HEAD", "FETCH_HEAD"], this.root)).trim();
-    return { head, baseSha };
+    return { head: mergeBase ? (await git(["rev-parse", "HEAD"], this.root)).trim() : head, baseSha };
   }
 
   static async remove(repoRoot: string, worktreeDir: string): Promise<void> {

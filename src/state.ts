@@ -60,6 +60,8 @@ export interface RunState {
   dryRun?: boolean;
   /** A follow-up has started but the worktrees are not synced with the PR yet. */
   syncPending?: boolean;
+  /** Models that worked on the change, and the one that reviewed it last. */
+  models?: { authors: string[]; reviewer?: string };
   /** Steps and tokens used before the current follow-up, which gets its own budget. */
   budgetBase?: { steps: number; tokens: number };
   /** When feedback was last collected. Older comments have been handled. */

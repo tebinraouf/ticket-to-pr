@@ -9,6 +9,7 @@ import { autoEngine, pickEngine } from "./engine-select.js";
 import { fetchFeedback } from "./followup.js";
 import { loadIssueTicket } from "./github.js";
 import { fetchOutcomes, formatOutcomeStats, loadOutcomes, outcomeStats, saveOutcomes, type Outcome } from "./outcomes.js";
+import { formatLoop, loadLoop, resumeLoop, runLoop } from "./loop.js";
 import { startUi } from "./ui/server.js";
 import { loadAllStates, loadState, runDir } from "./state.js";
 import { computeStats, formatStats } from "./stats.js";
@@ -20,6 +21,7 @@ Usage:
   t2pr run (--ticket <file.md|file.json> | --issue <number|url>) [--repo <path> | --repo name=path ...]
            [--engine api|external|auto] [--model <id>] [--dry-run] [--fresh]
   t2pr continue <run-id> [--message <text>] [--engine api|external]
+  t2pr loop [status | resume]
   t2pr ui [--port 4317] [--read-only]
   t2pr doctor [--repo <path>]
   t2pr stats
@@ -88,6 +90,20 @@ async function main(): Promise<number> {
       process.once("SIGTERM", resolve);
     });
     await ui.close();
+    return 0;
+  }
+
+  if (command === "loop") {
+    if (arg === "status") process.stdout.write(formatLoop(await loadLoop()));
+    else if (arg === "resume") await resumeLoop();
+    else if (arg) throw new Error(`loop takes "status" or "resume", not "${arg}"`);
+    else {
+      await runLoop({
+        pick: (repo) => pickEngine(values.engine, values.model, repo),
+        log: (line) => console.error(`${new Date().toLocaleTimeString()} ${line}`),
+        verbose: !values.quiet,
+      });
+    }
     return 0;
   }
 

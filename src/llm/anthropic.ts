@@ -11,7 +11,7 @@ export class AnthropicProvider implements ModelProvider {
   readonly name: string;
   private client: Anthropic;
 
-  constructor(private model: string, apiKey = process.env.ANTHROPIC_API_KEY) {
+  constructor(readonly model: string, apiKey = process.env.ANTHROPIC_API_KEY) {
     if (!apiKey) {
       throw new Error("ANTHROPIC_API_KEY is not set");
     }
