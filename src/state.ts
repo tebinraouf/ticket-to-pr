@@ -51,6 +51,8 @@ export interface RunState {
   review?: ReviewVerdict;
   /** Files a human should read first, riskiest first, with the reason. */
   readFirst?: string[];
+  /** What became of this engine's earlier PRs, for the PR description. */
+  trackRecord?: string;
   summary?: string;
   /** What the agent needs a person to answer, when status is needs_input. */
   question?: string;

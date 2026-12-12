@@ -28,7 +28,13 @@ export function pickEngine(
     const reviewer = local.externalReviewer ?? local.externalAgent;
     return { engine: new ExternalAgentEngine(local.externalAgent), reviewer: new ExternalCliProvider(reviewer) };
   }
-  if (resolved !== "api") throw new Error(`unknown engine "${resolved}"; use api or external`);
+  const agent = Object.hasOwn(local.agents ?? {}, resolved) ? local.agents![resolved] : undefined;
+  if (agent) {
+    return { engine: new ExternalAgentEngine(agent, resolved), reviewer: new ExternalCliProvider(local.externalReviewer ?? agent) };
+  }
+  if (resolved !== "api") {
+    throw new Error(`unknown engine "${resolved}"; use ${["api", "external", ...Object.keys(local.agents ?? {})].join(", ")}`);
+  }
 
   const config = loadConfig(firstRepo, model ? { model } : local.model ? { model: local.model } : {});
   const provider = new AnthropicProvider(config.model);

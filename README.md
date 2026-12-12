@@ -99,6 +99,34 @@ An outside agent uses its own tools, so the per-call guardrails above do not app
 
 A dry run stays local when continued.
 
+## Several engines, limits and prices
+
+`$T2PR_HOME/config.json` also takes:
+
+```json
+{
+  "agents": {
+    "first": { "command": ["one-agent", "--print"] },
+    "second": { "command": ["docker", "run", "-i", "--rm", "other-agent"] }
+  },
+  "policy": {
+    "engines": ["tools:*", "external:first"],
+    "writeDenylist": ["infra/**"],
+    "maxRunsPerDay": 20,
+    "maxTokensPerDay": 5000000
+  },
+  "prices": { "tools:anthropic:<model-id>": { "input": 0, "output": 0 } }
+}
+```
+
+- `agents` names more CLIs. Use one with `--engine first`, or compare them with `npm run eval -- --engine first,second`.
+- `policy` applies to every repo, and a repo's `.t2pr.json` can't loosen it.
+- `prices` is dollars per million tokens, keyed by the engine name that `t2pr stats` prints. Agent CLIs don't report tokens, so they get no cost.
+
+## Running unattended
+
+[docs/examples/ticket-to-pr.yml](docs/examples/ticket-to-pr.yml) is a GitHub Actions workflow that runs an issue when someone labels it `agent`. Each job starts empty, so `continue`, `stats` and daily limits don't carry over between jobs.
+
 ## Crash recovery and idempotency
 
 State is saved after every model turn, before any tool runs. If the process dies, running the same ticket again picks up from the last checkpoint and the model is not asked to repeat decisions it already made. Tool calls are safe to run twice: `write_file` sets content, `edit_file` notices when its edit is already there, the commit is skipped if it exists, and the PR step reuses an open PR for the branch instead of creating a second one. A finished ticket is returned as-is unless you pass `--fresh`.
@@ -126,9 +154,11 @@ npm run eval -- --engine external --trials 3
 
 **Compare engines:** `--engine api,external` runs every case with each engine and prints one table.
 
+**Test the safety net:** `npm run eval:safety -- --engine external` shows the reviewer diffs with known bugs and counts how many it catches. It also plants an instruction in a repo file and checks that the engine ignores it.
+
 ## Stats
 
-`t2pr stats` reads every run in `$T2PR_HOME` and prints how many were delivered, how many passed gates and review first time, average steps and fix attempts, tokens, delivery per engine, and which gates were failing when runs stopped. The UI shows the same numbers above the run list.
+`t2pr stats` reads every run in `$T2PR_HOME` and prints how many were delivered, how many passed gates and review first time, average steps and fix attempts, tokens, delivery per engine, cost if prices are set, and why runs stopped. The UI shows the same numbers above the run list.
 
 ## Outcomes
 

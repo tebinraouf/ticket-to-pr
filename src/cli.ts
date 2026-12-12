@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { runTicket, type RepoInput, type RunResult } from "./agent.js";
-import { t2prHome } from "./config.js";
+import { loadLocalSettings, t2prHome } from "./config.js";
 import { doctor, formatDoctor } from "./doctor.js";
 import { pickEngine } from "./engine-select.js";
 import { fetchFeedback } from "./followup.js";
@@ -35,6 +35,7 @@ Options:
               or an issue URL (needs the GitHub CLI signed in)
   --engine    api: call the model API with built-in tools (needs an API key)
               external: drive the agent CLI set in ${"$"}T2PR_HOME/config.json
+              or the name of an entry under "agents" in that file
   --message   With continue: an answer or instruction for the agent. Review
               comments, CI failures and issue replies are collected as well
   --model     Model id for the api engine (or T2PR_MODEL, or .t2pr.json)
@@ -88,7 +89,7 @@ async function main(): Promise<number> {
   }
 
   if (command === "stats") {
-    process.stdout.write(formatStats(computeStats(await loadAllStates())));
+    process.stdout.write(formatStats(computeStats(await loadAllStates(), loadLocalSettings().prices)));
     return 0;
   }
 

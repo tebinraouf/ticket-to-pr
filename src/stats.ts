@@ -1,3 +1,4 @@
+import type { LocalSettings } from "./config.js";
 import type { RunState } from "./state.js";
 
 export interface Stats {
@@ -16,18 +17,29 @@ export interface Stats {
   runsWithoutTokens: number;
   avgTokens: number;
   byEngine: Record<string, { runs: number; delivered: number }>;
-  /** Gates failing at the end of undelivered runs, most common first. */
-  failedGates: { name: string; count: number }[];
+  /** Dollars, from the prices in config.json. Undefined when no run's engine has a price. */
+  cost?: number;
+  /** Why undelivered runs stopped, most common first. */
+  stopReasons: { name: string; count: number }[];
 }
 
 const isDelivered = (s: RunState) => s.status === "ready" || s.status === "pr_opened";
+
+function stopReasons(s: RunState): string[] {
+  const gates = s.gates.filter((g) => !g.passed && !g.advisory);
+  // "api/check:test" and "web/check:test" are the same kind of failure.
+  if (gates.length) return [...new Set(gates.map((g) => g.name.slice(g.name.indexOf("/") + 1)))];
+  const known = s.error?.match(/^(budget|policy|setup)\b/)?.[1];
+  if (known) return [known];
+  return [s.status === "gates_failed" ? "review: changes requested" : "engine or harness error"];
+}
 
 /**
  * Numbers across every run in $T2PR_HOME, from the checkpoints alone.
  * shortcut: counts only the gates failing when a run stopped, not ones a fix
  * attempt later cleared; read gate events from the traces if that is needed.
  */
-export function computeStats(states: RunState[]): Stats {
+export function computeStats(states: RunState[], prices: LocalSettings["prices"] = {}): Stats {
   const finished = states.filter((s) => s.status !== "running" && s.status !== "needs_input");
   const delivered = finished.filter(isDelivered);
   const tokens = (s: RunState) => s.usage.inputTokens + s.usage.outputTokens;
@@ -35,7 +47,7 @@ export function computeStats(states: RunState[]): Stats {
   const avg = (xs: number[]) => (xs.length ? Math.round((xs.reduce((a, b) => a + b, 0) / xs.length) * 10) / 10 : 0);
 
   const byEngine: Stats["byEngine"] = {};
-  const gates = new Map<string, number>();
+  const reasons = new Map<string, number>();
   for (const s of finished) {
     const e = (byEngine[s.engine] ??= { runs: 0, delivered: 0 });
     e.runs++;
@@ -43,13 +55,13 @@ export function computeStats(states: RunState[]): Stats {
       e.delivered++;
       continue;
     }
-    for (const g of s.gates) {
-      if (g.passed || g.advisory) continue;
-      // "api/check:test" and "web/check:test" are the same kind of failure.
-      const name = g.name.slice(g.name.indexOf("/") + 1);
-      gates.set(name, (gates.get(name) ?? 0) + 1);
-    }
+    for (const name of stopReasons(s)) reasons.set(name, (reasons.get(name) ?? 0) + 1);
   }
+
+  const priced = states.filter((s) => prices[s.engine] && tokens(s) > 0);
+  const cost = priced.length
+    ? priced.reduce((sum, s) => sum + (s.usage.inputTokens * prices[s.engine]!.input + s.usage.outputTokens * prices[s.engine]!.output) / 1e6, 0)
+    : undefined;
 
   return {
     runs: states.length,
@@ -63,7 +75,8 @@ export function computeStats(states: RunState[]): Stats {
     runsWithoutTokens: finished.length - withTokens.length,
     avgTokens: Math.round(avg(withTokens.map(tokens))),
     byEngine,
-    failedGates: [...gates].map(([name, count]) => ({ name, count })).sort((a, b) => b.count - a.count),
+    cost,
+    stopReasons: [...reasons].map(([name, count]) => ({ name, count })).sort((a, b) => b.count - a.count),
   };
 }
 
@@ -79,12 +92,15 @@ export function formatStats(s: Stats): string {
     `tokens:        ${s.totalTokens.toLocaleString("en-US")} total, ${s.avgTokens.toLocaleString("en-US")} per run` +
       (s.runsWithoutTokens ? ` (${s.runsWithoutTokens} runs reported none)` : ""),
   ];
+  if (s.cost !== undefined) {
+    lines.push(`cost:          $${s.cost.toFixed(2)} total${s.delivered ? `, $${(s.cost / s.delivered).toFixed(2)} per delivered run` : ""}`);
+  }
   for (const [name, e] of Object.entries(s.byEngine)) {
     lines.push(`engine ${name}: ${e.delivered}/${e.runs} delivered (${pct(e.delivered, e.runs)})`);
   }
-  if (s.failedGates.length) {
+  if (s.stopReasons.length) {
     lines.push("why runs stopped:");
-    for (const g of s.failedGates) lines.push(`  ${String(g.count).padStart(3)}  ${g.name}`);
+    for (const g of s.stopReasons) lines.push(`  ${String(g.count).padStart(3)}  ${g.name}`);
   }
   return lines.join("\n") + "\n";
 }

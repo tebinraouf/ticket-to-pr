@@ -16,13 +16,9 @@
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
-import { DEFAULT_CONFIG, loadLocalSettings } from "../src/config.js";
-import { ExternalAgentEngine } from "../src/engines/external.js";
-import { ToolLoopEngine } from "../src/engines/tool-loop.js";
-import type { Engine } from "../src/engines/types.js";
-import { AnthropicProvider } from "../src/llm/anthropic.js";
-import { ExternalCliProvider } from "../src/llm/external.js";
-import type { ModelProvider, Ticket } from "../src/types.js";
+import { DEFAULT_CONFIG } from "../src/config.js";
+import { pickEngine } from "../src/engine-select.js";
+import type { Ticket } from "../src/types.js";
 import { caseFromCommit, checkoutBase } from "./from-history.js";
 import { compareBaseline, EVALS_DIR, makeFixtureRepo, runAndGrade, toBaseline, type Baseline } from "./harness.js";
 
@@ -64,21 +60,15 @@ async function main(): Promise<void> {
   const list = (s: string) => s.split(",").map((x) => x.trim()).filter(Boolean);
 
   const names = [...new Set(list(values.engine!))];
-  if (names.length === 0) throw new Error("--engine needs api, external or both");
+  if (names.length === 0) throw new Error("--engine needs at least one engine");
   // A baseline answers "did this engine get worse"; pooling several engines into one number would hide that.
   if (names.length > 1 && (values.save || values.baseline)) throw new Error("--save and --baseline need a single --engine");
   if (Boolean(values.repo) !== Boolean(values.commits)) throw new Error("--repo and --commits go together");
 
-  const engines = names.map((name): { label: string; engine: Engine; reviewer: ModelProvider } => {
-    if (name === "external") {
-      const local = loadLocalSettings();
-      if (!local.externalAgent) throw new Error("set externalAgent in $T2PR_HOME/config.json to use --engine external");
-      const engine = new ExternalAgentEngine(local.externalAgent);
-      return { label: engine.name, engine, reviewer: new ExternalCliProvider(local.externalReviewer ?? local.externalAgent) };
-    }
-    if (name !== "api") throw new Error(`unknown engine "${name}"; use api or external`);
-    const provider = new AnthropicProvider(values.model!);
-    return { label: values.model!, engine: new ToolLoopEngine(provider), reviewer: provider };
+  // Built now, while T2PR_HOME still points at the real config.json.
+  const engines = names.map((name) => {
+    const { engine, reviewer } = pickEngine(name, values.model, process.cwd());
+    return { label: engine.name, engine, reviewer };
   });
 
   let cases: EvalCase[] = [];

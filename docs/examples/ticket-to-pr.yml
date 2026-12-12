@@ -1,0 +1,55 @@
+# Copy to .github/workflows/ in the repository the agent should work on.
+# Adding the label "agent" to an issue runs it and opens a draft PR.
+#
+# Only people with triage access can add labels. Read the issue first: its
+# text becomes the agent's instructions, and whoever opened it can edit it.
+#
+# Needs: secret ANTHROPIC_API_KEY, variable T2PR_MODEL, and the setting
+# "Allow GitHub Actions to create and approve pull requests".
+# PRs opened with the built-in token do not trigger other workflows; use a
+# GitHub App token for checkout and GH_TOKEN if your CI must run on them.
+name: ticket-to-pr
+on:
+  issues:
+    types: [labeled]
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+
+concurrency: ticket-to-pr-${{ github.event.issue.number }}
+
+jobs:
+  run:
+    if: github.event.label.name == 'agent'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: target
+          fetch-depth: 0
+      - uses: actions/checkout@v4
+        with:
+          repository: tebinraouf/ticket-to-pr
+          path: t2pr
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci && npm run build
+        working-directory: t2pr
+      - run: node t2pr/dist/cli.js run --issue "$ISSUE" --repo "$NAME=target"
+        env:
+          ISSUE: ${{ github.event.issue.number }}
+          NAME: ${{ github.event.repository.name }}
+          GH_TOKEN: ${{ github.token }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          T2PR_MODEL: ${{ vars.T2PR_MODEL }}
+          T2PR_HOME: ${{ runner.temp }}/t2pr-home
+      # Holds the handoff note and trace, also when the run failed.
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ticket-to-pr-run
+          path: ${{ runner.temp }}/t2pr-home/runs

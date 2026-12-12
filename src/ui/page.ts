@@ -47,7 +47,7 @@ export const PAGE = /* html */ `<!doctype html>
   .run .top { display: flex; gap: 8px; align-items: center; justify-content: space-between; }
   .run .id { font-family: var(--mono); font-size: 12px; color: var(--muted); }
   .run .title { margin: 3px 0 4px; font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .stats { padding: 0 12px; }
+  .stats { padding: 10px 12px 0; }
   .run .meta, .stats { font-size: 12px; color: var(--muted); display: flex; gap: 10px; flex-wrap: wrap; }
   .pill { font-size: 11px; font-weight: 600; border-radius: 999px; padding: 2px 8px; white-space: nowrap; letter-spacing: .02em; }
   .s-ready, .s-pr_opened { color: var(--ok); background: var(--ok-bg); }
@@ -196,7 +196,7 @@ async function refreshDetail() {
 function renderStats() {
   const s = S.stats, done = s ? s.delivered + s.notDelivered : 0;
   if (!done) return null;
-  const top = s.failedGates[0];
+  const top = s.stopReasons[0];
   return h("div", { class: "stats", title: "Across all finished runs" },
     h("span", {}, s.delivered + "/" + done + " delivered"),
     h("span", {}, s.firstPass + " first pass"),
@@ -248,7 +248,7 @@ function renderDetail() {
       h("span", {}, "fix attempts ", h("b", {}, r.fixAttempts)),
       h("span", {}, "updated ", h("b", {}, ago(r.updatedAt))),
       h("span", { class: "mono" }, r.runId)),
-    r.question ? h("div", { class: "banner" }, "The agent asks: " + r.question + "  Answer with: t2pr continue " + r.runId + " --message \"...\"") : null,
+    r.question ? h("div", { class: "banner" }, "The agent asks: " + r.question + "  Answer with: t2pr continue " + r.runId + " --message '...'") : null,
     r.error ? h("div", { class: "banner" }, r.error) : null,
     r.summary ? [h("h2", {}, "Summary"), h("div", { class: "card summary" }, r.summary)] : null,
     h("h2", {}, r.repos.length > 1 ? "Repositories (" + r.repos.length + ")" : "Repository"),

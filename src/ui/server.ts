@@ -5,7 +5,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { resolveRepos, runTicket, type RepoInput } from "../agent.js";
-import { t2prHome } from "../config.js";
+import { loadLocalSettings, t2prHome } from "../config.js";
 import { pickEngine } from "../engine-select.js";
 import { run } from "../exec.js";
 import { loadAllStates, loadState, runDir, runIdFor, type RunState } from "../state.js";
@@ -75,7 +75,7 @@ export async function startUi(opts: UiOptions = {}): Promise<UiHandle> {
 
     if (req.method === "GET" && url.pathname === "/api/runs") {
       const states = await loadAllStates();
-      return send(res, 200, { runs: listRuns(states, active), stats: computeStats(states) });
+      return send(res, 200, { runs: listRuns(states, active), stats: computeStats(states, loadLocalSettings().prices) });
     }
 
     const m = url.pathname.match(/^\/api\/runs\/([^/]+)(\/diff)?$/);

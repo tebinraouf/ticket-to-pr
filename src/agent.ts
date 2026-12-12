@@ -10,6 +10,7 @@ import { openDraftPr, prBody, prTitle, updatePrBody } from "./github.js";
 import { readingOrder, splitDiff } from "./evidence.js";
 import { Budget, BudgetExceededError } from "./guardrails.js";
 import { handoffNote, handoffPath, readTrace } from "./handoff.js";
+import { enforcePolicy, trackRecord } from "./policy.js";
 import { combinedDiff, reviewDiff, runGates } from "./review.js";
 import { loadState, runDir, runIdFor, runWorkRoot, saveState, type RepoState, type RunState } from "./state.js";
 import type { RepoHandle } from "./tools/index.js";
@@ -122,6 +123,7 @@ export async function runTicket(opts: RunOptions): Promise<RunResult> {
   const save = () => saveState(state);
 
   try {
+    await enforcePolicy(engine.name, runId);
     const repos: RepoHandle[] = [];
     for (const r of state.repos) {
       let ws = await Workspace.open(r);
@@ -223,6 +225,7 @@ export async function runTicket(opts: RunOptions): Promise<RunResult> {
       state.status = "ready";
     } else {
       const changed = state.repos.filter((r) => r.commitSha);
+      state.trackRecord = await trackRecord(engine.name, changed.map((r) => r.name));
       // Written before anything is pushed, and read once so every PR body shows the same timeline.
       const events = await writeHandoff(state);
       let opened = false;

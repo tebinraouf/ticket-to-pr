@@ -42,7 +42,11 @@ describe("UI server", () => {
     const page = await fetch(base() + "/");
     expect(page.status).toBe(200);
     expect(page.headers.get("content-security-policy")).toContain("default-src 'none'");
-    expect(await page.text()).toContain("ticket-to-pr");
+    const html = await page.text();
+    expect(html).toContain("ticket-to-pr");
+    // The page is a string to the compiler, so a typo in its script only shows here.
+    const script = html.match(/<script>([\s\S]*)<\/script>/)![1]!;
+    expect(() => new Function(script)).not.toThrow();
 
     expect((await get("/api/runs", {})).status).toBe(401);
     expect((await get("/api/runs", { "x-t2pr-token": "wrong-token-12" })).status).toBe(401);

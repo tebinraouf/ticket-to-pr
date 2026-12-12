@@ -64,3 +64,16 @@ The UI is one HTML page served by a small Node server, with no framework and no 
 
 It can start runs, which means a web page can make the machine run commands. So it binds to 127.0.0.1, every API call needs a random token from the startup link, and the Host header must be a loopback name to block DNS rebinding. `--read-only` removes the start endpoint entirely.
 
+## 13. Follow-ups add commits, never rewrite them
+
+Once a PR is open, people read it and may push to it. A follow-up pulls their commits in, fast-forward only, and puts its own commit on top. If someone rewrote the branch, the run stops and says so.
+
+Feedback counts only from owners, members and collaborators of the repo. On a public repo anyone can comment, and a comment becomes an instruction to the agent.
+
+## 14. Evidence that advises, evidence that blocks
+
+Weakened tests block, because there is rarely a good reason and the agent can undo it. The red-green result and dependency changes only advise: a refactor has no failing test to show, and some tickets need a new dependency. A gate that is often wrong teaches people to ignore gates.
+
+## 15. Limits live outside the repos
+
+Allowed engines, protected paths and daily limits can be set in `$T2PR_HOME/config.json`. A repo's own config cannot loosen them, and the agent never sees a path to that file.

@@ -58,6 +58,7 @@ export const DEFAULT_CONFIG: AgentConfig = {
     "**/.env.*",
     "**/*.pem",
     "**/*.key",
+    ".t2pr.json",
     "package-lock.json",
     "**/node_modules/**",
   ],
@@ -76,7 +77,8 @@ export function loadConfig(repoRoot: string, overrides: Partial<AgentConfig> = {
   if (existsSync(file)) {
     fromRepo = JSON.parse(readFileSync(file, "utf8")) as Partial<AgentConfig>;
   }
-  return { ...DEFAULT_CONFIG, ...fromRepo, ...overrides };
+  const config = { ...DEFAULT_CONFIG, ...fromRepo, ...overrides };
+  return { ...config, writeDenylist: [...config.writeDenylist, ...(loadLocalSettings().policy?.writeDenylist ?? [])] };
 }
 
 /** Where runs, traces, worktrees and local settings live. Override with T2PR_HOME. */
@@ -107,6 +109,19 @@ export interface LocalSettings {
   externalAgent?: ExternalCommand;
   /** Command used for the review pass. Defaults to externalAgent. */
   externalReviewer?: ExternalCommand;
+  /** More agent CLIs, chosen with `--engine <name>`. */
+  agents?: Record<string, ExternalCommand>;
+  /** Dollars per million tokens, by engine name as `t2pr stats` prints it. */
+  prices?: Record<string, { input: number; output: number }>;
+  /** Limits for every repo. A repo's `.t2pr.json` cannot loosen them. */
+  policy?: {
+    /** Globs of allowed engine names. */
+    engines?: string[];
+    /** Paths no run may change, on top of each repo's own list. */
+    writeDenylist?: string[];
+    maxRunsPerDay?: number;
+    maxTokensPerDay?: number;
+  };
 }
 
 export function loadLocalSettings(): LocalSettings {

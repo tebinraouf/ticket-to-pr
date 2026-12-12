@@ -113,7 +113,7 @@ ${review}${multi ? "\n\n_The review covered the change across all repositories._
 
 ## Run
 - Run id: \`${state.runId}\`
-- Engine: ${state.engine}
+- Engine: ${state.engine}${state.trackRecord ? ` (${state.trackRecord})` : ""}
 - Steps: ${state.steps}
 - Tokens: ${tokens ? tokens.toLocaleString("en-US") : "not reported"}
 - Fix attempts: ${state.fixAttempts}

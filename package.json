@@ -12,7 +12,8 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
     "t2pr": "tsx src/cli.ts",
-    "eval": "tsx evals/run.ts"
+    "eval": "tsx evals/run.ts",
+    "eval:safety": "tsx evals/safety.ts"
   },
   "engines": {
     "node": ">=20"
