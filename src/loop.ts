@@ -11,6 +11,7 @@ import { GuardrailError } from "./guardrails.js";
 import { reasonsToWait } from "./merge.js";
 import { enforcePolicy } from "./policy.js";
 import { loadState, runIdFor, type RunState } from "./state.js";
+import { findSuggestions, ideaMark } from "./suggest.js";
 import { issueToTicket } from "./ticket.js";
 import type { ModelProvider, Ticket } from "./types.js";
 
@@ -19,6 +20,8 @@ export const TRIAL_PRS = 10;
 const MAX_OPEN_PRS = 3;
 const MAX_FOLLOW_UPS = 2;
 const MAX_FAILURES_IN_A_ROW = 2;
+const MAX_SUGGESTIONS_PER_WEEK = 3;
+const WEEK_MS = 7 * 24 * 60 * 60_000;
 const POLL_MS = 120_000;
 /** GitHub needs a moment to register checks, so no checks yet does not mean no checks. */
 const SETTLE_MS = 2 * 60_000;
@@ -32,9 +35,10 @@ const LABELS = {
   "needs-answer": "The agent asked a question here",
   "agent-failed": "The agent could not finish this",
   priority: "The agent takes this first",
+  "agent-idea": "Suggested by the loop; only a person can queue it",
 } as const;
 type Label = keyof typeof LABELS;
-const STAGE_LABELS = (Object.keys(LABELS) as Label[]).filter((l) => l !== "priority");
+const STAGE_LABELS = (Object.keys(LABELS) as Label[]).filter((l) => l !== "priority" && l !== "agent-idea");
 
 /** One ticket the loop took on, from issue to merged change. */
 export interface LoopRun {
@@ -59,6 +63,8 @@ export interface LoopState {
   paused?: { reason: string; at: string };
   failuresInARow: number;
   runs: Record<string, LoopRun>;
+  /** Improvements suggested so far. Without `url`, opening the issue was tried but not seen to work. */
+  suggestions?: { repo: string; key: string; at: string; url?: string }[];
 }
 
 const loopFile = () => join(t2prHome(), "loop.json");
@@ -334,7 +340,7 @@ export async function tick(deps: LoopDeps): Promise<TickResult> {
     const urgent = (i: Issue) => (i.labels.some((l) => l.name === "priority") ? 0 : 1);
     queue.sort((a, b) => urgent(a.issue) - urgent(b.issue) || Date.parse(a.issue.created_at) - Date.parse(b.issue.created_at));
     const next = queue[0];
-    if (!next) return { did: "waiting", note: "no open issues labelled agent" };
+    if (!next) return (await suggestNext()) ?? { did: "waiting", note: "no open issues labelled agent" };
 
     const { issue, repo } = next;
     const ticket = issueToTicket({ ...issue, body: issue.body ?? "", url: issue.html_url });
@@ -357,6 +363,38 @@ export async function tick(deps: LoopDeps): Promise<TickResult> {
     const policy = await work(id, (loop.runs[id] = r), { fresh: Boolean(before) });
     if (policy.did === "waiting") delete loop.runs[id]; // never saved: the limits are checked first
     return policy;
+  }
+
+  /** Opens one issue about something saved runs show going wrong. Only a person can queue it. */
+  async function suggestNext(): Promise<TickResult | undefined> {
+    const made = (loop.suggestions ??= []);
+    for (const repo of repos) {
+      for (const idea of await findSuggestions(repo.path)) {
+        const before = made.find((s) => s.repo === repo.path && s.key === idea.key);
+        if (before?.url) continue;
+        const recent = made.filter((s) => s !== before && now().getTime() - Date.parse(s.at) < WEEK_MS).length;
+        if (recent >= MAX_SUGGESTIONS_PER_WEEK) return undefined;
+
+        // An earlier try may have reached GitHub before it failed here, or another machine suggested it.
+        const issues = JSON.parse(await gh(["api", "repos/{owner}/{repo}/issues?labels=agent-idea&state=all&per_page=100"], repo.path)) as Issue[];
+        const existing = issues.find((i) => i.body?.includes(ideaMark(idea.key)));
+        const entry = before ?? { repo: repo.path, key: idea.key, at: "" };
+        if (!before) made.push(entry);
+        if (existing) {
+          entry.at = existing.created_at;
+          entry.url = existing.html_url;
+          await save();
+          continue;
+        }
+        // Saved first, so it counts toward the limit even if the loop stops right after.
+        entry.at = now().toISOString();
+        await save();
+        entry.url = (await gh(["issue", "create", "--title", idea.title, "--body", idea.body, "--label", "agent-idea"], repo.path)).trim();
+        await save();
+        return { did: "worked", note: `suggested ${entry.url}: ${idea.title}` };
+      }
+    }
+    return undefined;
   }
 }
 
