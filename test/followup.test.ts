@@ -3,6 +3,7 @@ import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { makeFixtureRepo } from "../evals/harness.js";
 import { runTicket, type RunOptions } from "../src/agent.js";
+import { prepareContinue } from "../src/continue.js";
 import { extractQuestion } from "../src/engines/external.js";
 import type { EngineContext } from "../src/engines/types.js";
 import { git } from "../src/exec.js";
@@ -199,6 +200,30 @@ describe("following up", () => {
     );
     const feedback = await fetchFeedback(state, state.updatedAt);
     expect(feedback).toEqual(["PR review: Rename it", 'CI check "build" failed:\nAssertionError: boom']);
+  });
+
+  it("prepares a continue from the message and what CI said, and nothing when both are empty", async () => {
+    const { state } = await go([write("src/a.js", "export const a = 1;\n"), finish()]);
+    await writeFile(join(process.env.T2PR_HOME!, "config.json"), JSON.stringify({ engine: "external", externalAgent: { command: ["agent"] } }));
+    const pr = (statusCheckRollup: unknown[]) =>
+      writeFile(join(bin, "pr.json"), JSON.stringify({ state: "OPEN", number: 7, comments: [], reviews: [], statusCheckRollup }));
+
+    await pr([]);
+    expect(await prepareContinue(state)).toBeUndefined();
+    // A failed run is resumed, and one whose gates failed re-checked, without feedback.
+    expect(await prepareContinue({ ...state, status: "failed" })).toMatchObject({ followUp: { feedback: [] } });
+    expect(await prepareContinue({ ...state, status: "gates_failed" })).toMatchObject({ followUp: { feedback: [] } });
+
+    await pr([{ name: "build", conclusion: "FAILURE" }]);
+    const options = await prepareContinue(state, { message: "use 2" });
+    expect(options!.followUp!.feedback).toEqual(["from the person in charge: use 2", 'CI check "build" failed']);
+    expect(options!.dryRun).toBe(false);
+
+    // Saved by a version that did not record dryRun: no PR means it never pushed.
+    const { dryRun: _dryRun, ...old } = state;
+    expect((await prepareContinue(old))!.dryRun).toBe(false);
+    const unpushed = { ...old, repos: old.repos.map(({ prUrl: _prUrl, ...r }) => r) };
+    expect((await prepareContinue(unpushed, { message: "go" }))!.dryRun).toBe(true);
   });
 
   it("pauses on a question and continues with the answer", async () => {

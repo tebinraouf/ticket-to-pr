@@ -6,16 +6,18 @@ import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { resolveRepos, runTicket, type RepoInput } from "../agent.js";
 import { loadLocalSettings, t2prHome } from "../config.js";
+import { prepareContinue } from "../continue.js";
 import { pickEngine } from "../engine-select.js";
 import { run } from "../exec.js";
 import { loadAllStates, loadState, runDir, runIdFor, type RunState } from "../state.js";
 import { computeStats } from "../stats.js";
 import { parseMarkdownTicket } from "../ticket.js";
+import type { RunStatus } from "../types.js";
 import { PAGE } from "./page.js";
 
 export interface UiOptions {
   port?: number;
-  /** Allow starting runs from the browser. */
+  /** Allow starting and continuing runs from the browser. */
   allowStart?: boolean;
   /** Fixed token, for tests. A random one is made otherwise. */
   token?: string;
@@ -29,6 +31,7 @@ export interface UiHandle {
 }
 
 const MAX_BODY = 256 * 1024;
+const RUN_ID = /^[A-Za-z0-9._+-]+$/;
 
 /**
  * A small local web UI over the run records in $T2PR_HOME.
@@ -81,7 +84,7 @@ export async function startUi(opts: UiOptions = {}): Promise<UiHandle> {
     const m = url.pathname.match(/^\/api\/runs\/([^/]+)(\/diff)?$/);
     if (req.method === "GET" && m) {
       const runId = decodeURIComponent(m[1]!);
-      if (!/^[A-Za-z0-9._+-]+$/.test(runId)) return send(res, 400, { error: "bad run id" });
+      if (!RUN_ID.test(runId)) return send(res, 400, { error: "bad run id" });
       const state = await safeLoad(runId);
       if (!state) return send(res, 404, { error: "no such run" });
       if (m[2]) return send(res, 200, { repos: await repoDiffs(state) });
@@ -97,6 +100,26 @@ export async function startUi(opts: UiOptions = {}): Promise<UiHandle> {
       try {
         const body = JSON.parse(await readBody(req)) as StartRequest;
         return send(res, 202, startRun(body, active));
+      } catch (err) {
+        return send(res, 400, { error: err instanceof Error ? err.message : String(err) });
+      }
+    }
+
+    const c = url.pathname.match(/^\/api\/runs\/([^/]+)\/continue$/);
+    if (req.method === "POST" && c) {
+      if (!opts.allowStart) return send(res, 403, { error: "this UI was started read-only" });
+      const runId = decodeURIComponent(c[1]!);
+      if (!RUN_ID.test(runId)) return send(res, 400, { error: "bad run id" });
+      try {
+        const { message } = JSON.parse(await readBody(req)) as { message?: unknown };
+        if (message !== undefined && typeof message !== "string") throw new Error("message must be text");
+        const state = await safeLoad(runId);
+        if (!state) return send(res, 404, { error: "no such run" });
+        if (active.has(state.runId)) return send(res, 409, { error: `run ${state.runId} is already in progress` });
+        if (!CONTINUABLE.includes(state.status)) {
+          return send(res, 409, { error: `run ${state.runId} is in progress. If it was interrupted, use: t2pr continue ${state.runId}` });
+        }
+        return send(res, ...(await continueRun(state, message?.trim(), active)));
       } catch (err) {
         return send(res, 400, { error: err instanceof Error ? err.message : String(err) });
       }
@@ -149,6 +172,38 @@ function startRun(body: StartRequest, active: Map<string, Promise<unknown>>): { 
   active.set(runId, work);
   work.catch(() => undefined); // failures are recorded in the run state
   return { runId };
+}
+
+const CONTINUABLE: RunStatus[] = ["needs_input", "gates_failed", "failed", "ready", "pr_opened"];
+
+/** Continues a finished run in this process, or says why there is nothing to do. */
+async function continueRun(
+  state: RunState,
+  message: string | undefined,
+  active: Map<string, Promise<unknown>>,
+): Promise<[code: number, body: unknown]> {
+  const { runId } = state;
+  const prepared = prepareContinue(state, { message });
+  // Claimed before feedback is fetched, so a second click cannot start the run twice.
+  active.set(runId, prepared);
+  let work: Promise<unknown> | undefined;
+  try {
+    const options = await prepared;
+    if (!options) {
+      const nothing =
+        state.status === "needs_input"
+          ? "Still waiting for an answer. Type it in the box, or reply on the issue."
+          : "Nothing new: no failing checks and no new comments from people with access to the repo.";
+      return [200, { runId, started: false, message: nothing }];
+    }
+    resolveRepos(options.repos!); // a repo that moved is reported here; later it would only fail in the background
+    work = runTicket(options).finally(() => active.delete(runId));
+    active.set(runId, work);
+    work.catch(() => undefined); // failures are recorded in the run state
+    return [202, { runId, started: true }];
+  } finally {
+    if (!work) active.delete(runId);
+  }
 }
 
 interface RunSummary {
