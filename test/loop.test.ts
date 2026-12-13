@@ -91,6 +91,7 @@ describe("the loop", () => {
   let home: string;
   let bin: string;
   let skew: number;
+  let notified: string[];
   let edit: (root: string, ctx: EngineContext) => Promise<{ question?: string } | void>;
   const oldPath = process.env.PATH;
   type Db = { issues: ReturnType<typeof issue>[]; prs: { url: string; head: string; state: string; title: string; reviews: object[]; mergeSha?: string; mergedAt?: string }[]; comments: string[]; log: string[]; mainCi: string; prCi: string; refuseMerge?: boolean; refuseIssue?: boolean };
@@ -114,6 +115,7 @@ describe("the loop", () => {
   const step = (model = "writer") =>
     tick({
       now: () => new Date(Date.now() + skew), // past the time GitHub gets to register checks
+      notify: async (message) => void notified.push(message),
       pick: () => ({
         engine: { name: "outside", model, implement: async (ctx) => ({ summary: "done", ...(await edit(ctx.repos[0]!.ws.root, ctx)) }) } satisfies Engine,
         reviewer: Object.assign(new ScriptedProvider([textReply(APPROVE)]), { model: "reviewer" }),
@@ -137,6 +139,7 @@ describe("the loop", () => {
     await writeFile(join(bin, "db.json"), JSON.stringify({ issues: [issue(1)], prs: [], comments: [], log: [], mainCi: "success", prCi: "success", now: new Date().toISOString() }));
     process.env.PATH = `${bin}:${oldPath}`;
     skew = 5 * 60_000;
+    notified = [];
     edit = async (root) => {
       await writeFile(join(root, "src/twice.js"), "export const twice = (n) => n * 2;\n");
       await writeFile(
@@ -300,6 +303,22 @@ describe("the loop", () => {
     expect((await step()).did).toBe("paused");
     await resumeLoop();
     expect((await step()).did).toBe("waiting");
+  });
+
+  it("notifies once per pause and once per question, not on every poll", async () => {
+    edit = async () => ({ question: "Which one?" });
+    await step();
+    const asked = "ledger-1: waiting for an answer: Which one?";
+    expect(notified).toEqual([asked]);
+    expect((await step()).did).toBe("waiting");
+    expect(notified).toEqual([asked]);
+
+    await update((d) => void (d.mainCi = "failure"));
+    for (let i = 0; i < 2; i++) expect((await step()).did).toBe("paused");
+    expect(notified).toEqual([asked, expect.stringContaining("Paused: CI on main is red")]);
+    await resumeLoop();
+    await step();
+    expect(notified).toHaveLength(3); // paused again, so it is news again
   });
 
   it("starts nothing while the base branch is red, three PRs wait, or a limit is reached", async () => {

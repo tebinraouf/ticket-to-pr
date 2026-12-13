@@ -4,12 +4,13 @@ import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { resolveRepos, runTicket, type RepoInput, type RunResult } from "./agent.js";
 import { loadLocalSettings, t2prHome } from "./config.js";
+import { prepareContinue } from "./continue.js";
 import { doctor, formatDoctor } from "./doctor.js";
 import { autoEngine, pickEngine } from "./engine-select.js";
-import { fetchFeedback } from "./followup.js";
 import { loadIssueTicket } from "./github.js";
 import { fetchOutcomes, formatOutcomeStats, loadOutcomes, outcomeStats, saveOutcomes, type Outcome } from "./outcomes.js";
 import { formatLoop, loadLoop, resumeLoop, runLoop } from "./loop.js";
+import { notify } from "./notify.js";
 import { startUi } from "./ui/server.js";
 import { loadAllStates, loadState, runDir } from "./state.js";
 import { computeStats, formatStats } from "./stats.js";
@@ -48,7 +49,7 @@ Options:
   --fresh     Discard any previous run for this ticket and start over
   --quiet     Do not print progress
   --port      Port for the UI, on 127.0.0.1 only (default 4317)
-  --read-only UI shows runs but cannot start them
+  --read-only UI shows runs but cannot start or continue them
 
 Environment:
   ANTHROPIC_API_KEY   needed by the api engine
@@ -101,6 +102,7 @@ async function main(): Promise<number> {
       await runLoop({
         pick: (repo) => pickEngine(values.engine, values.model, repo),
         log: (line) => console.error(`${new Date().toLocaleTimeString()} ${line}`),
+        notify,
         verbose: !values.quiet,
       });
     }
@@ -153,30 +155,15 @@ async function main(): Promise<number> {
     if (!arg) throw new Error("continue needs a run id");
     const state = await loadState(arg);
     if (!state) throw new Error(`no run named ${arg}`);
-    const at = new Date().toISOString();
-    const feedback = await fetchFeedback(state, state.feedbackAt ?? state.updatedAt);
-    if (values.message) feedback.unshift(`from the person in charge: ${values.message}`);
-    if (feedback.length === 0 && state.status === "needs_input") {
-      throw new Error(`still waiting for an answer: ${state.question}\nPass it with --message, or reply on the issue`);
-    }
-    if (feedback.length === 0 && ["pr_opened", "ready"].includes(state.status)) {
+    const options = await prepareContinue(state, { message: values.message, engine: values.engine, model: values.model });
+    if (!options) {
+      if (state.status === "needs_input") {
+        throw new Error(`still waiting for an answer: ${state.question}\nPass it with --message, or reply on the issue`);
+      }
       console.error("Nothing new: no failing checks and no new comments from people with access to the repo.");
       return 0;
     }
-    const { engine, reviewer } = pickEngine(values.engine, values.model, state.repos[0]!.repoRoot);
-    return report(
-      await runTicket({
-        repos: state.repos.map((r) => ({ name: r.name, path: r.repoRoot })),
-        ticket: state.ticket,
-        engine,
-        reviewer,
-        config: values.model ? { model: values.model } : {},
-        // A run that never pushed stays local unless it already has a PR.
-        dryRun: state.dryRun ?? !state.repos.some((r) => r.prUrl),
-        followUp: { feedback, at },
-        verbose: !values.quiet,
-      }),
-    );
+    return report(await runTicket({ ...options, verbose: !values.quiet }));
   }
 
   if (command !== "run") throw new Error(`unknown command "${command}"\n\n${HELP}`);

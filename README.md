@@ -31,11 +31,11 @@ The engine is the part that writes code. It can be the built-in tool loop on a m
 npx tsx src/cli.ts ui
 ```
 
-This starts a local web UI and prints a link. It shows every run in `$T2PR_HOME`: status, each repo's branch, commit and PR, the gates, the review verdict, a timeline built from the trace, the diff per repo, and the ticket. Running runs update live, including ones started from a terminal. The New run button starts a run from the browser with a Markdown ticket, one or more repo paths, the engine and a dry-run switch (on by default).
+This starts a local web UI and prints a link. It shows every run in `$T2PR_HOME`: status, each repo's branch, commit and PR, the gates, the review verdict, a timeline built from the trace, the diff per repo, and the ticket. Running runs update live, including ones started from a terminal. The New run button starts a run from the browser with a Markdown ticket, one or more repo paths, the engine and a dry-run switch (on by default). A finished run has a text box and a button on its page to continue it, with the same effect as `t2pr continue <run-id> --message "..."`.
 
 ![A two-repo run in the UI](docs/ui-run.png)
 
-The server listens on 127.0.0.1 only. Every API call needs the token in the printed link, and requests with a non-loopback Host header are refused, so another site open in the same browser can't read your runs or start one. Pass `--read-only` to turn off starting runs, and `--port` to change the port (default 4317). The page has no dependencies and loads nothing from the internet.
+The server listens on 127.0.0.1 only. Every API call needs the token in the printed link, and requests with a non-loopback Host header are refused, so another site open in the same browser can't read your runs or start one. Pass `--read-only` to turn off starting and continuing runs, and `--port` to change the port (default 4317). The page has no dependencies and loads nothing from the internet.
 
 ## Guardrails
 
@@ -175,6 +175,8 @@ When no open issue is labelled `agent`, the loop can open one labelled `agent-id
 
 It pauses when two tickets in a row fail, when CI on the base branch is red, or when a merge breaks CI or the deploy check. If the loop made that merge, it also opens a draft PR that reverts it. `t2pr loop status` shows why it paused, and `t2pr loop resume` lets it go on.
 
+On macOS, a system notification tells you once when the loop pauses and when a ticket is waiting for your answer.
+
 ### Merging without you
 
 Off unless a repo sets `"autoMerge": true`, and even then only after you have merged or closed 10 of the loop's PRs in that repo. Until then it records what it would have done, and `t2pr loop status` shows that next to what you did. A PR merges on its own only if all of this holds:
@@ -300,6 +302,7 @@ src/
   agent.ts       the run: repos, engine, gates, review, fix attempts, commits, PRs
   loop.ts        issues to merged changes, one at a time; merge.ts decides what may merge
   suggest.ts     improvements the loop suggests, from saved runs and outcomes
+  notify.ts      macOS notifications when the loop needs a person
   engines/       tool loop on a model API, or an outside agent CLI
   tools/         tools the model can call
   guardrails.ts  budgets, path denylist, command allow list
